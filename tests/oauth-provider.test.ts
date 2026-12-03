@@ -16958,6 +16958,15 @@ describe('Enterprise-Managed Authorization on an authorization server with sever
     await expect(response.json()).resolves.toMatchObject({ resource: driveResource });
   });
 
+  it('should not count a query variant of a listed resource as a second resource', async () => {
+    const response = await redeem(
+      await assertion({ resource: [driveResource, `${calendarResource}?mode=x`], scope: 'drive:read' })
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ resource: driveResource });
+  });
+
   it('should require resource when an array resource claim names several configured resources', async () => {
     const both = { resource: [calendarResource, driveResource], scope: 'calendar:read' };
 
@@ -17401,6 +17410,53 @@ describe('Enterprise-Managed Authorization hardening', () => {
             },
           })
       ).toThrow('enterpriseManagedAuthorization.replayStore must be an object with a markUsed function');
+    });
+  });
+
+  describe('onTokenIssued and expires_in', () => {
+    it('should leave the time onTokenIssued took out of expires_in', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem, server } = await setup({
+        onTokenIssued: async ({ expiresIn }) => {
+          expect(expiresIn).toBe(3600);
+          // A slow audit write.
+          vi.setSystemTime(new Date('2026-12-03T12:00:07Z'));
+        },
+      });
+
+      const response = await redeem(await key.sign(claims()));
+
+      expect(response.status).toBe(200);
+      const tokens = await response.json<{ access_token: string; expires_in: number }>();
+      expect(tokens.expires_in).toBe(3593);
+      await expect(server.validateToken(resource, tokens.access_token, env)).resolves.not.toBeNull();
+    });
+
+    it('should keep the full lifetime when no onTokenIssued is set', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup();
+
+      const response = await redeem(await key.sign(claims()));
+
+      await expect(response.json()).resolves.toMatchObject({ expires_in: 3600 });
+    });
+
+    it('should fail rather than return a token onTokenIssued outlasted', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup({
+        onTokenIssued: async () => {
+          vi.setSystemTime(new Date('2026-12-03T13:00:00Z'));
+        },
+      });
+
+      await expect(redeem(await key.sign(claims()))).rejects.toThrow('outlasted the access token');
     });
   });
 
