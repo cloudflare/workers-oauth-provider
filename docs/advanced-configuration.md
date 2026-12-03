@@ -130,9 +130,35 @@ new OAuthProvider({
 });
 ```
 
-The provider validates ID-JAG type, signature, issuer, audience, client binding, resource, timestamps, maximum lifetime, and replay identifier. The audience must be the authorization server issuer as a string or a single-element array. Assertions containing `authorization_details` or `cnf` fail closed until typed authorization-detail and DPoP processing are implemented. Refresh tokens are not issued for this grant.
+The provider validates ID-JAG type, signature, issuer, audience, client binding, resource, timestamps, maximum lifetime, and replay identifier. The `typ` header must be `oauth-id-jag+jwt`, in any case and with or without `application/`. The audience must be the authorization server issuer as a string or a single-element array. An ID-JAG whose `iss` is that same issuer is rejected, because the ID-JAG specification (§9.3) forbids redeeming an assertion the server issued itself. Assertions containing `authorization_details` or `cnf`, or a `crit` or `b64` header, fail closed until typed authorization-detail, DPoP and JWS extension processing are implemented. Refresh tokens are not issued for this grant.
 
-The token is bound to the resource the ID-JAG's `resource` claim names, so on an `OAuthAuthorizationServer` with several `resources` the client doesn't have to repeat it. A `resource` request parameter must name the same resource. With neither, the token gets `defaultResource`, or the request fails `invalid_target` when there is none. Scopes are capped by the assertion's `scope` claim, when it has one, and by `scopesSupported`, so `mapClaims` can't mint a scope the server wouldn't approve interactively.
+The token is bound to the resource the ID-JAG's `resource` claim names, so on an `OAuthAuthorizationServer` with several `resources` the client doesn't have to repeat it. The claim can be one URI or an array; an array is routed by the entry that names a configured resource, and needs a `resource` request parameter when it names several. A `resource` request parameter must name a resource the claim lists. With neither, the token gets `defaultResource`, or the request fails `invalid_target` when there is none. The claim is read only after the signature verifies, so a forged assertion learns nothing about which resources exist. Scopes are capped by the assertion's `scope` claim, when it has one, and by `scopesSupported`, so `mapClaims` can't mint a scope the server wouldn't approve interactively.
+
+`mapClaims` receives the claims typed on `EmaIdJagClaims`: besides the required ones, the optional `email`, `tenant`, `aud_tenant`, `aud_sub`, `sub_id`, `auth_time`, `acr` and `amr`. One of those with another type, such as an `amr` string instead of an array, doesn't fail the request: it is left out of the claims `mapClaims` sees, so the declared types hold, and the provider logs a warning naming the issuer and the claim (never its value). Other IdP claims pass through unchecked.
+
+### Signing algorithms
+
+A trusted issuer lists the algorithms it signs ID-JAGs with in `algorithms`, which defaults to `['RS256']`:
+
+| Family                | Algorithms                            | JWKS key                                                                               |
+| --------------------- | ------------------------------------- | -------------------------------------------------------------------------------------- |
+| RSA PKCS #1 v1.5      | `RS256`, `RS384`, `RS512`             | `kty: "RSA"`                                                                           |
+| RSA-PSS               | `PS256`                               | `kty: "RSA"`                                                                           |
+| ECDSA                 | `ES256`, `ES384`                      | `kty: "EC"`, `crv` `P-256` or `P-384`                                                  |
+| ML-DSA (post-quantum) | `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | `kty: "AKP"` with `alg` and `pub` ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) |
+
+ML-DSA needs the `webcrypto_modern_algorithms` compatibility flag, which turns on post-quantum algorithms in the Workers Web Crypto API:
+
+```jsonc
+// wrangler.jsonc
+{
+  "compatibility_flags": ["webcrypto_modern_algorithms"],
+}
+```
+
+Without the flag, an ML-DSA assertion is rejected before any key is fetched, and `onError` reports the internal reason `alg_unavailable`. An AKP key that publishes its private `priv` seed is never used. A JWKS can be up to 128 KB, which leaves room for an IdP rolling ML-DSA keys out next to its classical ones.
+
+When a cached key doesn't verify an assertion, because the key is missing or because the IdP rotated keys under the same `kid`, the provider refetches the JWKS once. Refetches for an issuer are at least 30 seconds apart, so a stream of forged assertions can't turn into a stream of requests to the IdP.
 
 ### One authorization server, many enterprises
 
@@ -162,7 +188,39 @@ enterpriseManagedAuthorization: {
 
 The grant requires client authentication by default. Set `allowPublicClients: true` only when public clients, including CIMD clients, must use it and the ID-JAG trust model is appropriate for the deployment.
 
-The default replay marker uses KV and is best effort across Cloudflare locations because KV is eventually consistent. Signature checks, short assertion lifetime, audience, resource, and client binding limit the replay window. The package does not currently expose a custom replay store, so do not describe ID-JAG redemption as globally single-use.
+### Replay protection
+
+Each redeemed ID-JAG is recorded until its `exp` plus `clockSkewSeconds` has passed, the last moment it could still be accepted. The default replay marker uses KV and is best effort across Cloudflare locations because KV is eventually consistent: two redemptions of one assertion at about the same time in different locations can both succeed. Signature checks, short assertion lifetime, audience, resource, and client binding limit that window. Don't describe ID-JAG redemption as globally single-use with the default store.
+
+For strict single use, set `replayStore` to a store with a single writer, such as a Durable Object. `markUsed` resolves `true` the first time it sees an assertion and `false` after; anything but `true` is treated as a replay, and a thrown error fails the request:
+
+```ts
+import { DurableObject } from 'cloudflare:workers';
+
+export class EmaReplayGuard extends DurableObject {
+  async markUsed(expiresAt: number): Promise<boolean> {
+    if (await this.ctx.storage.get('used')) return false;
+    await this.ctx.storage.put('used', true);
+    await this.ctx.storage.setAlarm(expiresAt * 1000);
+    return true;
+  }
+
+  async alarm() {
+    await this.ctx.storage.deleteAll();
+  }
+}
+
+// In the provider options:
+enterpriseManagedAuthorization: {
+  // trustedIssuers, mapClaims...
+  replayStore: {
+    markUsed: ({ issuer, jti, expiresAt, env }) =>
+      env.EMA_REPLAY.get(env.EMA_REPLAY.idFromName(`${issuer}\n${jti}`)).markUsed(expiresAt),
+  },
+},
+```
+
+A Durable Object's input gate holds other requests while a storage call is in flight, so two concurrent redemptions of the same assertion can't both read "unused".
 
 ## Client registration policy
 

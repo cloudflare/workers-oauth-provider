@@ -30,6 +30,7 @@ import {
   EMA_DEFAULT_MAX_ASSERTION_LIFETIME_SECONDS,
   EMA_ID_JAG_GRANT_PROFILE,
   EMA_ID_JAG_JWT_TYPE,
+  EMA_JWKS_CACHE_MAX_ENTRIES,
   EMA_MAX_JWT_BYTES,
   EMA_SUPPORTED_JWT_ALGORITHMS,
   type EmaSupportedAlg,
@@ -46,11 +47,12 @@ import { createKvJtiStore } from './ema/jti';
 import { createDefaultJwksProvider } from './ema/jwks';
 import { parseIdJag } from './ema/parser';
 import { emaErrorToWire, err, ok, type EmaValidationError, type Result } from './ema/result';
-import { selectJwk, verifyIdJagSignature } from './ema/signature';
-import type { EmaJtiStore, EmaJwksProvider, EmaOptions, EmaTrustedIssuer } from './ema/types';
+import { isJwtAlgorithmAvailable, selectJwk, verifyIdJagSignature } from './ema/signature';
+import type { EmaJtiStore, EmaJwksProvider, EmaOptions, EmaTrustedIssuer, JsonWebKeySet } from './ema/types';
 import {
   computeEmaAccessTokenTTL,
   parseEmaScopeParam,
+  readIdJagResourceClaim,
   resolveTrustedIssuer,
   validateEmaMapperResult,
   validateIdJagClaims,
@@ -96,6 +98,8 @@ export type {
   EmaClaimsMapperResult,
   EmaIdJagClaims,
   EmaOptions,
+  EmaReplayMarkInput,
+  EmaReplayStore,
   EmaTokenIssuedEvent,
   EmaTrustedIssuer,
   EmaTrustedIssuerResolver,
@@ -2083,8 +2087,19 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     if (this.options.enterpriseManagedAuthorization) {
       this.jwksProvider = createDefaultJwksProvider({
         cacheTtlSeconds: this.options.enterpriseManagedAuthorization.jwksCacheTtlSeconds,
+        maxEntries: EMA_JWKS_CACHE_MAX_ENTRIES,
       });
-      this.jtiStore = createKvJtiStore();
+      const replayStore = this.options.enterpriseManagedAuthorization.replayStore;
+      this.jtiStore = replayStore
+        ? {
+            async markUsed({ issuer, jti, exp, env }) {
+              // Anything but an explicit `true` counts as a replay, so a store that returns
+              // nothing fails closed.
+              const firstUse = await replayStore.markUsed({ issuer, jti, expiresAt: exp, env: env as Env });
+              return firstUse === true ? ok(undefined) : err({ reason: 'replayed', jti });
+            },
+          }
+        : createKvJtiStore();
     }
     if (this.options.clientIdMetadataDocumentEnabled) {
       this.clientAssertionVerifier = createClientAssertionVerifier();
@@ -2392,6 +2407,15 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
 
     if (options.onTokenIssued !== undefined && typeof options.onTokenIssued !== 'function') {
       throw new TypeError('enterpriseManagedAuthorization.onTokenIssued must be a function');
+    }
+
+    if (
+      options.replayStore !== undefined &&
+      (typeof options.replayStore !== 'object' ||
+        options.replayStore === null ||
+        typeof options.replayStore.markUsed !== 'function')
+    ) {
+      throw new TypeError('enterpriseManagedAuthorization.replayStore must be an object with a markUsed function');
     }
 
     if (options.jwksCacheTtlSeconds !== undefined && options.jwksCacheTtlSeconds <= 0) {
@@ -4572,19 +4596,10 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     // one is reported as invalid_target whatever the assertion holds.
     const requestedResource = body.resource === undefined ? undefined : this.resolveNewTokenResource(body.resource);
     const now = Math.floor(Date.now() / 1000);
+    const clockSkewSeconds = enterpriseOptions.clockSkewSeconds ?? EMA_DEFAULT_CLOCK_SKEW_SECONDS;
 
     const parsed = parseIdJag(body.assertion, EMA_MAX_JWT_BYTES);
     if (!parsed.ok) return parsed;
-
-    // The issued token must be audience-restricted to the resource the ID-JAG names (MCP EMA
-    // §5.1), and a client may omit the request parameter. The unverified claim only selects one
-    // of the configured resources here; validateIdJagClaims checks the signed claim against it,
-    // so a claim naming no configured resource falls back to the default and fails there.
-    const resourceHint = parsed.value.rawClaims.resource;
-    const configuredResource =
-      requestedResource ??
-      (typeof resourceHint === 'string' ? this.findRequestedResource(resourceHint) : undefined) ??
-      this.resolveNewTokenResource(undefined);
 
     const header = validateIdJagHeader(parsed.value.header, EMA_ID_JAG_JWT_TYPE, EMA_SUPPORTED_JWT_ALGORITHMS);
     if (!header.ok) return header;
@@ -4600,6 +4615,10 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     });
     if (!trustedIssuer.ok) return trustedIssuer;
 
+    // Checked before any JWKS fetch: an issuer that allows ML-DSA on a Worker without the
+    // compatibility flag is a deployment problem, reported under its own reason.
+    if (!isJwtAlgorithmAvailable(alg)) return err({ reason: 'alg_unavailable', alg });
+
     const verified = await this.verifyAssertionSignature({
       parsed: parsed.value,
       header: header.value,
@@ -4608,6 +4627,14 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       now,
     });
     if (!verified.ok) return verified;
+
+    // The issued token must be audience-restricted to the resource the ID-JAG names (MCP EMA
+    // §5.1), and a client may omit the request parameter. Resolved only once the signature
+    // verifies, so a forged assertion can't learn which resources are configured from whether
+    // it gets invalid_target. validateIdJagClaims then checks the claim against the choice.
+    const claimResources = readIdJagResourceClaim(parsed.value.rawClaims);
+    if (!claimResources.ok) return claimResources;
+    const configuredResource = requestedResource ?? this.resolveEmaClaimResource(claimResources.value);
 
     const claims = validateIdJagClaims({
       rawClaims: parsed.value.rawClaims,
@@ -4618,11 +4645,19 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       // The signed resource claim must always match the configured canonical
       // identifier exactly.
       now,
-      clockSkewSeconds: enterpriseOptions.clockSkewSeconds ?? EMA_DEFAULT_CLOCK_SKEW_SECONDS,
+      clockSkewSeconds,
       maxAssertionLifetimeSeconds:
         enterpriseOptions.maxAssertionLifetimeSeconds ?? EMA_DEFAULT_MAX_ASSERTION_LIFETIME_SECONDS,
     });
     if (!claims.ok) return claims;
+    if (claims.value.ignoredClaims.length > 0) {
+      // Names only: claim values can carry personal data.
+      console.warn(
+        `Enterprise-managed authorization: ignored malformed ID-JAG claims from ${claims.value.claims.iss}: ` +
+          `${claims.value.ignoredClaims.join(', ')}. The token was issued without them; ask the IdP to send ` +
+          'the types the ID-JAG specification defines.'
+      );
+    }
 
     const parsedScope = parseEmaScopeParam(body.scope, claims.value.assertionScopes);
     if (!parsedScope.ok) return parsedScope;
@@ -4643,7 +4678,8 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     const replay = await jtiStore.markUsed({
       issuer: claims.value.claims.iss,
       jti: claims.value.claims.jti,
-      exp: claims.value.claims.exp,
+      // The assertion stays acceptable for the clock skew past exp, so its marker must too.
+      exp: claims.value.claims.exp + clockSkewSeconds,
       now: markNow,
       env,
     });
@@ -4675,6 +4711,7 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       assertionExp: claims.value.claims.exp,
       mapperTtl: mapped.value.accessTokenTTL,
       now: issueNow,
+      clockSkewSeconds,
       minTtlSeconds: KV_MIN_EXPIRATION_TTL_SECONDS,
     });
     if (!ttl.ok) return ttl;
@@ -4711,9 +4748,10 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
   }
 
   /**
-   * Verifies the ID-JAG signature against the trusted issuer's JWKS,
-   * force-refreshing once on a `kid` miss to accommodate IdP key rotation.
-   * Uses the in-memory cached JWKS fetcher with anti-DoS cool-down.
+   * Verifies the ID-JAG signature against the trusted issuer's JWKS. A missing key, or a key
+   * that no longer verifies, may mean the IdP rotated keys since the set was cached (possibly
+   * reusing a `kid`), so it force-refreshes once. The fetcher's cool-down bounds how often a
+   * stream of bad assertions can make this server fetch the IdP's JWKS.
    */
   private async verifyAssertionSignature(args: {
     parsed: { header: Record<string, unknown>; signingInput: Uint8Array; signature: Uint8Array };
@@ -4725,26 +4763,43 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     const alg = args.header.alg as EmaSupportedAlg;
     const { jwksProvider } = args;
 
+    const verifyWith = async (jwks: JsonWebKeySet): Promise<Result<void, EmaValidationError>> => {
+      const jwk = selectJwk(jwks, alg, args.header.kid);
+      if (!jwk.ok) return jwk;
+      const verified = await verifyIdJagSignature({
+        alg,
+        jwk: jwk.value,
+        signingInput: args.parsed.signingInput,
+        signature: args.parsed.signature,
+      });
+      return verified ? ok(undefined) : err({ reason: 'signature_failed' });
+    };
+
     const initialJwks = await jwksProvider.fetch(args.trustedIssuer, { forceRefresh: false, now: args.now });
     if (!initialJwks.ok) return initialJwks;
+    const initial = await verifyWith(initialJwks.value);
+    if (initial.ok) return initial;
 
-    let jwk = selectJwk(initialJwks.value, alg, args.header.kid);
-    if (!jwk.ok && args.header.kid) {
-      const refreshed = await jwksProvider.fetch(args.trustedIssuer, { forceRefresh: true, now: args.now });
-      if (!refreshed.ok) return refreshed;
-      jwk = selectJwk(refreshed.value, alg, args.header.kid);
+    const refreshed = await jwksProvider.fetch(args.trustedIssuer, { forceRefresh: true, now: args.now });
+    if (!refreshed.ok) return refreshed;
+    // The cool-down hands back the same cached set; verifying it again would only repeat the failure.
+    if (refreshed.value === initialJwks.value) return initial;
+    return verifyWith(refreshed.value);
+  }
+
+  /**
+   * Picks the configured resource an ID-JAG's verified `resource` claim names when the request
+   * omits `resource`. With no claim, or a claim naming no configured resource or several, it
+   * falls back to the default resource, which throws `invalid_target` when there is none.
+   */
+  private resolveEmaClaimResource(claimResources: string[] | undefined): string {
+    const named = new Set<string>();
+    for (const entry of claimResources ?? []) {
+      const configured = this.findRequestedResource(entry);
+      if (configured) named.add(configured);
     }
-    if (!jwk.ok) return jwk;
-
-    const verified = await verifyIdJagSignature({
-      alg,
-      jwk: jwk.value,
-      signingInput: args.parsed.signingInput,
-      signature: args.parsed.signature,
-    });
-    if (!verified) return err({ reason: 'signature_failed' });
-
-    return ok(undefined);
+    if (named.size === 1) return [...named][0];
+    return this.resolveNewTokenResource(undefined);
   }
 
   /**

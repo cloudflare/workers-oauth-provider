@@ -32,12 +32,15 @@ interface DefaultJwksProviderOptions {
    * suits a deployer-configured issuer list; set it when the JWKS URLs come from client metadata.
    */
   maxEntries?: number;
+  /** Largest JWKS response accepted; defaults to `EMA_JWKS_MAX_SIZE_BYTES`. */
+  maxSizeBytes?: number;
 }
 
 /** Create the default JWKS provider — a closure with its own private cache. */
 export function createDefaultJwksProvider(opts: DefaultJwksProviderOptions = {}): EmaJwksProvider {
   const cache = new Map<string, JwksCacheEntry>();
   const cacheTtl = opts.cacheTtlSeconds ?? EMA_DEFAULT_JWKS_CACHE_TTL_SECONDS;
+  const maxSizeBytes = opts.maxSizeBytes ?? EMA_JWKS_MAX_SIZE_BYTES;
 
   return {
     async fetch(issuer, { forceRefresh, now }) {
@@ -78,11 +81,11 @@ export function createDefaultJwksProvider(opts: DefaultJwksProviderOptions = {})
         }
 
         const contentLength = response.headers.get('content-length');
-        if (contentLength && parseInt(contentLength, 10) > EMA_JWKS_MAX_SIZE_BYTES) {
+        if (contentLength && parseInt(contentLength, 10) > maxSizeBytes) {
           return err({ reason: 'jwks_fetch_failed', status: response.status });
         }
 
-        const rawJwks = await readJsonWithSizeLimit(response, EMA_JWKS_MAX_SIZE_BYTES);
+        const rawJwks = await readJsonWithSizeLimit(response, maxSizeBytes);
         if (!rawJwks.ok) return err({ reason: 'jwks_fetch_failed' });
         if (!Array.isArray(rawJwks.value.keys)) {
           return err({ reason: 'jwks_fetch_failed' });
