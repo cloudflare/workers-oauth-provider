@@ -12,6 +12,9 @@ import {
   type OAuthProviderOptions,
   type OAuthTokenErrorCode,
   type ResolveExternalTokenResult,
+  type EmaIdJagClaims,
+  type EmaOptions,
+  type EmaReplayStore,
   type EmaTokenIssuedEvent,
   type Grant,
   type Token,
@@ -21,6 +24,7 @@ import {
   type OAuthResourceContext,
   type OAuthResourceMetadata,
 } from '../src/oauth-provider';
+import { isJwtAlgorithmAvailable } from '../src/ema/signature';
 import type { ExecutionContext } from '@cloudflare/workers-types';
 // We're importing WorkerEntrypoint from our mock implementation
 // The actual import is mocked in setup.ts
@@ -16987,5 +16991,533 @@ describe('Enterprise-Managed Authorization on an authorization server with sever
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'invalid_target' });
     expect((await env.OAUTH_KV.list({ prefix: 'grant:' })).keys).toHaveLength(0);
+  });
+
+  it('should not reveal which resources are configured to an assertion whose signature fails', async () => {
+    const forger = await createRsaJwtKey();
+    const forge = (resource: string) =>
+      signJwt(forger.privateKey, {
+        iss: idp,
+        sub: 'employee-123',
+        aud: issuer,
+        client_id: client.client_id,
+        jti: crypto.randomUUID(),
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 300,
+        resource,
+      });
+
+    const known = await redeem(await forge(driveResource));
+    const unknown = await redeem(await forge('https://other.example.com/mcp'));
+    const unnamed = await redeem(await forge(''));
+
+    for (const response of [known, unknown, unnamed]) {
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: 'invalid_grant',
+        error_description: 'Invalid assertion',
+      });
+    }
+  });
+
+  it('should bind the token to the configured entry of an array resource claim', async () => {
+    const response = await redeem(
+      await assertion({ resource: ['https://other.example.com/mcp', driveResource], scope: 'drive:read' })
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ resource: driveResource });
+  });
+
+  it('should require resource when an array resource claim names several configured resources', async () => {
+    const both = { resource: [calendarResource, driveResource], scope: 'calendar:read' };
+
+    const unrouted = await redeem(await assertion(both));
+    expect(unrouted.status).toBe(400);
+    await expect(unrouted.json()).resolves.toMatchObject({ error: 'invalid_target' });
+
+    const routed = await redeem(await assertion(both), calendarResource);
+    expect(routed.status).toBe(200);
+    await expect(routed.json()).resolves.toMatchObject({ resource: calendarResource });
+  });
+});
+
+type IdJagTestAlg = 'RS256' | 'RS384' | 'RS512' | 'PS256' | 'ES256' | 'ES384' | 'ML-DSA-44' | 'ML-DSA-65' | 'ML-DSA-87';
+
+const ID_JAG_TEST_ALGORITHMS: Record<IdJagTestAlg, { generate: any; sign: any }> = {
+  RS256: {
+    generate: {
+      name: 'RSASSA-PKCS1-v1_5',
+      hash: 'SHA-256',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+    },
+    sign: { name: 'RSASSA-PKCS1-v1_5' },
+  },
+  RS384: {
+    generate: {
+      name: 'RSASSA-PKCS1-v1_5',
+      hash: 'SHA-384',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+    },
+    sign: { name: 'RSASSA-PKCS1-v1_5' },
+  },
+  RS512: {
+    generate: {
+      name: 'RSASSA-PKCS1-v1_5',
+      hash: 'SHA-512',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+    },
+    sign: { name: 'RSASSA-PKCS1-v1_5' },
+  },
+  PS256: {
+    generate: { name: 'RSA-PSS', hash: 'SHA-256', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
+    sign: { name: 'RSA-PSS', saltLength: 32 },
+  },
+  ES256: { generate: { name: 'ECDSA', namedCurve: 'P-256' }, sign: { name: 'ECDSA', hash: 'SHA-256' } },
+  ES384: { generate: { name: 'ECDSA', namedCurve: 'P-384' }, sign: { name: 'ECDSA', hash: 'SHA-384' } },
+  'ML-DSA-44': { generate: { name: 'ML-DSA-44' }, sign: { name: 'ML-DSA-44' } },
+  'ML-DSA-65': { generate: { name: 'ML-DSA-65' }, sign: { name: 'ML-DSA-65' } },
+  'ML-DSA-87': { generate: { name: 'ML-DSA-87' }, sign: { name: 'ML-DSA-87' } },
+};
+
+/** A signing key for any EMA algorithm, with the public JWK an IdP would publish for it. */
+async function createIdJagKey(alg: IdJagTestAlg, kid: string) {
+  const keyPair = (await crypto.subtle.generateKey(ID_JAG_TEST_ALGORITHMS[alg].generate, true, [
+    'sign',
+    'verify',
+  ])) as CryptoKeyPair;
+  const exported = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as unknown as Record<string, unknown>;
+  // An RFC 9964 public key is only kty, alg and pub; drop the null members Node's export adds.
+  const publicJwk = alg.startsWith('ML-DSA')
+    ? { kty: 'AKP', alg, pub: exported.pub, kid, use: 'sig' }
+    : { ...exported, kid, alg, use: 'sig' };
+  return {
+    publicJwk,
+    sign: async (claims: Record<string, unknown>, header: Record<string, unknown> = {}) => {
+      const signingInput = `${jsonToBase64Url({ alg, typ: 'oauth-id-jag+jwt', kid, ...header })}.${jsonToBase64Url(claims)}`;
+      const signature = await crypto.subtle.sign(
+        ID_JAG_TEST_ALGORITHMS[alg].sign,
+        keyPair.privateKey,
+        new TextEncoder().encode(signingInput)
+      );
+      return `${signingInput}.${bytesToBase64Url(new Uint8Array(signature))}`;
+    },
+  };
+}
+
+describe('Enterprise-Managed Authorization hardening', () => {
+  const issuer = 'https://auth.example.com';
+  const idp = 'https://idp.example.com';
+  const resource = 'https://mcp.example.com/mcp';
+  let env: TestEnv;
+  let ctx: MockExecutionContext;
+  let jwks: { keys: unknown[] };
+  let jwksFetches: number;
+  let reasons: string[];
+
+  beforeEach(() => {
+    env = createMockEnv();
+    ctx = new MockExecutionContext();
+    jwks = { keys: [] };
+    jwksFetches = 0;
+    reasons = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (input !== `${idp}/jwks.json`) return new Response('', { status: 404 });
+      jwksFetches++;
+      return Response.json(jwks);
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function setup(options: { algorithms?: string[]; trustedIssuer?: string } & Partial<EmaOptions<TestEnv>> = {}) {
+    const { algorithms = ['RS256'], trustedIssuer = idp, ...ema } = options;
+    const server = new OAuthAuthorizationServer<TestEnv>({
+      issuer,
+      resources: [resource],
+      clientRegistrationEndpoint: '/oauth/register',
+      scopesSupported: ['read'],
+      onError: ({ internal }) => {
+        reasons.push(internal.reason);
+      },
+      enterpriseManagedAuthorization: {
+        trustedIssuers: async ({ iss }) =>
+          iss === trustedIssuer ? { issuer: trustedIssuer, jwksUri: `${idp}/jwks.json`, algorithms } : null,
+        mapClaims: async ({ claims, requestedScope }) => ({
+          userId: `enterprise-${claims.sub}`,
+          scope: requestedScope,
+          props: {},
+        }),
+        ...ema,
+      },
+    });
+    const response = await server.fetch(
+      createMockRequest(
+        `${issuer}/oauth/register`,
+        'POST',
+        { 'Content-Type': 'application/json' },
+        JSON.stringify({
+          redirect_uris: ['https://client.example.com/callback'],
+          token_endpoint_auth_method: 'client_secret_post',
+        })
+      ),
+      env,
+      ctx
+    );
+    const client = await response.json<{ client_id: string; client_secret: string }>();
+    const claims = (overrides: Record<string, unknown> = {}) => {
+      const now = Math.floor(Date.now() / 1000);
+      return {
+        iss: idp,
+        sub: 'employee-123',
+        aud: issuer,
+        client_id: client.client_id,
+        jti: crypto.randomUUID(),
+        iat: now,
+        exp: now + 300,
+        scope: 'read',
+        ...overrides,
+      };
+    };
+    const redeem = (assertion: string) =>
+      server.fetch(
+        createMockRequest(
+          `${issuer}/oauth/token`,
+          'POST',
+          { 'Content-Type': 'application/x-www-form-urlencoded' },
+          new URLSearchParams({
+            grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+            assertion,
+            client_id: client.client_id,
+            client_secret: client.client_secret,
+          }).toString()
+        ),
+        env,
+        ctx
+      );
+    return { server, client, claims, redeem };
+  }
+
+  describe('signing algorithms', () => {
+    it.each(['RS384', 'RS512', 'PS256', 'ES384'] as const)('should redeem an ID-JAG signed with %s', async (alg) => {
+      const key = await createIdJagKey(alg, `${alg}-key`);
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup({ algorithms: [alg] });
+
+      const response = await redeem(await key.sign(claims()));
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ resource, scope: 'read' });
+    });
+
+    it('should keep RS256 as the only default algorithm', async () => {
+      const key = await createIdJagKey('PS256', 'ps');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup({ algorithms: undefined });
+
+      const response = await redeem(await key.sign(claims()));
+
+      expect(response.status).toBe(400);
+      expect(reasons).toEqual(['invalid_alg']);
+    });
+
+    it('should not verify an ES256 assertion with a P-384 key published under the same kid', async () => {
+      const p384 = await createIdJagKey('ES384', 'shared');
+      const p256 = await createIdJagKey('ES256', 'shared');
+      jwks.keys = [{ ...p384.publicJwk, alg: undefined }];
+      const { claims, redeem } = await setup({ algorithms: ['ES256'] });
+
+      const response = await redeem(await p256.sign(claims()));
+
+      expect(response.status).toBe(400);
+      expect(reasons).toEqual(['no_matching_key']);
+    });
+
+    it('should accept the application/oauth-id-jag+jwt typ in any case', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup();
+
+      const response = await redeem(await key.sign(claims(), { typ: 'Application/OAuth-ID-JAG+JWT' }));
+
+      expect(response.status).toBe(200);
+    });
+
+    it('should reject a crit header before fetching any key', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup();
+
+      const response = await redeem(await key.sign(claims(), { crit: ['exp'] }));
+
+      expect(response.status).toBe(400);
+      expect(reasons).toEqual(['assertion_malformed']);
+      expect(jwksFetches).toBe(0);
+    });
+
+    it('should accept a JWKS over the client-assertion 64 KB cap, up to 128 KB', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      const filler = Array.from({ length: 170 }, (_, i) => ({ ...key.publicJwk, kid: `old-${i}` }));
+      jwks.keys = [...filler, key.publicJwk];
+      expect(JSON.stringify(jwks).length).toBeGreaterThan(64 * 1024);
+      expect(JSON.stringify(jwks).length).toBeLessThan(128 * 1024);
+      const { claims, redeem } = await setup();
+
+      await expect(redeem(await key.sign(claims()))).resolves.toHaveProperty('status', 200);
+
+      jwks.keys = [...filler, ...filler, key.publicJwk];
+      const oversized = await setup();
+      const response = await oversized.redeem(await key.sign(oversized.claims()));
+      expect(response.status).toBe(400);
+      expect(reasons).toEqual(['jwks_fetch_failed']);
+    });
+  });
+
+  describe.runIf(isJwtAlgorithmAvailable('ML-DSA-44'))('ML-DSA (RFC 9964)', () => {
+    it.each(['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'] as const)(
+      'should redeem an ID-JAG signed with %s against an AKP key',
+      async (alg) => {
+        const key = await createIdJagKey(alg, 'pq-key');
+        const classical = await createIdJagKey('ES256', 'classical-key');
+        jwks.keys = [classical.publicJwk, key.publicJwk];
+        const { claims, redeem } = await setup({ algorithms: ['ES256', alg] });
+
+        const assertion = await key.sign(claims());
+        expect(assertion.length).toBeLessThan(16 * 1024);
+        const response = await redeem(assertion);
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toMatchObject({ resource, scope: 'read' });
+      }
+    );
+
+    it('should require an issuer to opt in to ML-DSA', async () => {
+      const key = await createIdJagKey('ML-DSA-65', 'pq-key');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup({ algorithms: ['RS256', 'ES256'] });
+
+      const response = await redeem(await key.sign(claims()));
+
+      expect(response.status).toBe(400);
+      expect(reasons).toEqual(['invalid_alg']);
+    });
+
+    it('should ignore a published AKP key that carries its private seed', async () => {
+      const key = await createIdJagKey('ML-DSA-44', 'pq-key');
+      jwks.keys = [{ ...key.publicJwk, priv: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }];
+      const { claims, redeem } = await setup({ algorithms: ['ML-DSA-44'] });
+
+      const response = await redeem(await key.sign(claims()));
+
+      expect(response.status).toBe(400);
+      expect(reasons).toEqual(['no_matching_key']);
+    });
+  });
+
+  it('should report alg_unavailable, without fetching keys, when the runtime lacks ML-DSA', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'SubtleCrypto');
+    // A Worker without the webcrypto_modern_algorithms flag has no SubtleCrypto.supports.
+    Object.defineProperty(globalThis, 'SubtleCrypto', { value: {}, configurable: true, writable: true });
+    try {
+      const { claims, redeem } = await setup({ algorithms: ['ML-DSA-65'] });
+      const header = jsonToBase64Url({ alg: 'ML-DSA-65', typ: 'oauth-id-jag+jwt', kid: 'pq' });
+      const response = await redeem(`${header}.${jsonToBase64Url(claims())}.${bytesToBase64Url(new Uint8Array(8))}`);
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: 'invalid_grant',
+        error_description: 'Invalid assertion',
+      });
+      expect(reasons).toEqual(['alg_unavailable']);
+      expect(jwksFetches).toBe(0);
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'SubtleCrypto', original);
+    }
+  });
+
+  describe('key rotation', () => {
+    it('should refetch the JWKS when a cached key under the same kid no longer verifies', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+      const before = await createIdJagKey('RS256', 'k1');
+      const after = await createIdJagKey('RS256', 'k1');
+      jwks.keys = [before.publicJwk];
+      const { claims, redeem } = await setup();
+
+      await expect(redeem(await before.sign(claims()))).resolves.toHaveProperty('status', 200);
+      expect(jwksFetches).toBe(1);
+
+      // The IdP rotates and reuses the kid. Inside the refresh cool-down the cached set is kept.
+      jwks.keys = [after.publicJwk];
+      await expect(redeem(await after.sign(claims()))).resolves.toHaveProperty('status', 400);
+      expect(jwksFetches).toBe(1);
+
+      vi.setSystemTime(new Date('2026-12-03T12:00:31Z'));
+      await expect(redeem(await after.sign(claims()))).resolves.toHaveProperty('status', 200);
+      expect(jwksFetches).toBe(2);
+
+      // A burst of bad signatures right after costs the IdP no further fetches.
+      const forger = await createIdJagKey('RS256', 'k1');
+      for (let i = 0; i < 3; i++) {
+        await expect(redeem(await forger.sign(claims()))).resolves.toHaveProperty('status', 400);
+      }
+      expect(jwksFetches).toBe(2);
+      expect(reasons).toEqual(['signature_failed', 'signature_failed', 'signature_failed', 'signature_failed']);
+    });
+  });
+
+  describe('replay protection', () => {
+    it('should keep the replay marker for the clock skew past exp', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup({ clockSkewSeconds: 120 });
+      const put = vi.spyOn(env.OAUTH_KV, 'put');
+      const now = Math.floor(Date.now() / 1000);
+
+      await expect(redeem(await key.sign(claims({ iat: now, exp: now + 300 })))).resolves.toHaveProperty('status', 200);
+
+      const marker = put.mock.calls.find(([name]) => String(name).startsWith('enterprise-jti:'));
+      const ttl = (marker?.[2] as { expirationTtl: number }).expirationTtl;
+      expect(ttl).toBeGreaterThanOrEqual(418);
+      expect(ttl).toBeLessThanOrEqual(420);
+    });
+
+    it('should issue a token for an assertion past exp but within the clock skew', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup();
+      const now = Math.floor(Date.now() / 1000);
+
+      const response = await redeem(await key.sign(claims({ iat: now - 200, exp: now - 10 })));
+
+      expect(response.status).toBe(200);
+      expect(reasons).toEqual([]);
+    });
+
+    it('should record redemptions in a configured replayStore instead of KV', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const seen = new Set<string>();
+      const marks: Parameters<EmaReplayStore<TestEnv>['markUsed']>[0][] = [];
+      const { claims, redeem } = await setup({
+        replayStore: {
+          async markUsed(input) {
+            marks.push(input);
+            const id = `${input.issuer}\n${input.jti}`;
+            if (seen.has(id)) return false;
+            seen.add(id);
+            return true;
+          },
+        },
+      });
+      const idJagClaims = claims();
+      const assertion = await key.sign(idJagClaims);
+
+      await expect(redeem(assertion)).resolves.toHaveProperty('status', 200);
+      const replay = await redeem(assertion);
+
+      expect(replay.status).toBe(400);
+      await expect(replay.json()).resolves.toMatchObject({ error: 'invalid_grant' });
+      expect(reasons).toEqual(['replayed']);
+      expect(marks).toHaveLength(2);
+      expect(marks[0]).toEqual({ issuer: idp, jti: idJagClaims.jti, expiresAt: idJagClaims.exp + 60, env });
+      expect((await env.OAUTH_KV.list({ prefix: 'enterprise-jti:' })).keys).toHaveLength(0);
+    });
+
+    it('should treat a replayStore answer other than true as a replay', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup({
+        replayStore: { markUsed: async () => undefined as unknown as boolean },
+      });
+
+      const response = await redeem(await key.sign(claims()));
+
+      expect(response.status).toBe(400);
+      expect(reasons).toEqual(['replayed']);
+      expect((await env.OAUTH_KV.list({ prefix: 'grant:' })).keys).toHaveLength(0);
+    });
+
+    it('should propagate a replayStore error, so an unavailable store fails closed', async () => {
+      const key = await createIdJagKey('RS256', 'rs');
+      jwks.keys = [key.publicJwk];
+      const { claims, redeem } = await setup({
+        replayStore: {
+          markUsed: async () => {
+            throw new Error('replay store unavailable');
+          },
+        },
+      });
+
+      await expect(redeem(await key.sign(claims()))).rejects.toThrow('replay store unavailable');
+      expect((await env.OAUTH_KV.list({ prefix: 'grant:' })).keys).toHaveLength(0);
+    });
+
+    it('should reject a replayStore without markUsed at construction time', () => {
+      expect(
+        () =>
+          new OAuthAuthorizationServer<TestEnv>({
+            issuer,
+            resources: [resource],
+            enterpriseManagedAuthorization: {
+              trustedIssuers: async () => null,
+              mapClaims: async () => null,
+              replayStore: {} as EmaReplayStore<TestEnv>,
+            },
+          })
+      ).toThrow('enterpriseManagedAuthorization.replayStore must be an object with a markUsed function');
+    });
+  });
+
+  it('should reject an ID-JAG this server issued itself (ID-JAG §9.3)', async () => {
+    const key = await createIdJagKey('RS256', 'rs');
+    jwks.keys = [key.publicJwk];
+    const { claims, redeem } = await setup({ trustedIssuer: issuer });
+
+    const response = await redeem(await key.sign(claims({ iss: issuer })));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'invalid_grant' });
+    expect(reasons).toEqual(['self_issued']);
+  });
+
+  it('should pass typed identity claims to mapClaims, and drop malformed ones with a warning', async () => {
+    const key = await createIdJagKey('RS256', 'rs');
+    jwks.keys = [key.publicJwk];
+    let seen: EmaIdJagClaims | undefined;
+    const { claims, redeem } = await setup({
+      mapClaims: async ({ claims: mapped, requestedScope }) => {
+        seen = mapped;
+        return { userId: 'enterprise-user', scope: requestedScope, props: {} };
+      },
+    });
+    const identity = { tenant: 'acme', aud_sub: 'local-42', amr: ['pwd', 'mfa'], acr: 'phr', auth_time: 1_000 };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(redeem(await key.sign(claims(identity)))).resolves.toHaveProperty('status', 200);
+    expect(seen).toMatchObject(identity);
+    expectTypeOf(seen!.amr).toEqualTypeOf<string[] | undefined>();
+
+    expect(warn).not.toHaveBeenCalled();
+
+    const response = await redeem(await key.sign(claims({ tenant: 'acme', amr: 'pwd', auth_time: 'yesterday' })));
+    expect(response.status).toBe(200);
+    expect(reasons).toEqual([]);
+    expect(seen).toMatchObject({ tenant: 'acme' });
+    expect(seen).not.toHaveProperty('amr');
+    expect(seen).not.toHaveProperty('auth_time');
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain(idp);
+    expect(message).toContain('amr, auth_time');
+    // Claim values are never logged.
+    expect(message).not.toContain('pwd');
+    expect(message).not.toContain('yesterday');
   });
 });

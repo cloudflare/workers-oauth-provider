@@ -25,7 +25,14 @@ export type EmaValidationError =
   | { reason: 'assertion_malformed' }
   | { reason: 'invalid_typ'; got?: unknown }
   | { reason: 'invalid_alg'; got?: unknown }
+  /**
+   * The issuer allows `alg`, but this runtime can't verify it: ML-DSA on a Worker without the
+   * `webcrypto_modern_algorithms` compatibility flag.
+   */
+  | { reason: 'alg_unavailable'; alg: string }
   | { reason: 'issuer_not_trusted'; iss: string }
+  /** The assertion's `iss` is its own `aud`: an ID-JAG this server issued (ID-JAG §9.3). */
+  | { reason: 'self_issued'; iss: string }
   | { reason: 'no_matching_key'; kid?: string }
   | { reason: 'signature_failed' }
   | { reason: 'jwks_fetch_failed'; status?: number }
@@ -39,7 +46,7 @@ export type EmaValidationError =
   | { reason: 'replayed'; jti: string }
   | { reason: 'client_id_mismatch'; expected: string; got: string }
   | { reason: 'resource_invalid'; resource: string }
-  | { reason: 'resource_mismatch'; expected: string; got: string }
+  | { reason: 'resource_mismatch'; expected: string; got: string | string[] }
   | { reason: 'invalid_scope_param' }
   | { reason: 'scope_not_granted'; requested: string[] }
   | { reason: 'invalid_mapped_user' }
@@ -93,7 +100,9 @@ export function emaErrorToWire(e: EmaValidationError): EmaErrorWireResponse {
     case 'assertion_malformed':
     case 'invalid_typ':
     case 'invalid_alg':
+    case 'alg_unavailable':
     case 'issuer_not_trusted':
+    case 'self_issued':
     case 'no_matching_key':
     case 'signature_failed':
     case 'jwks_fetch_failed':
