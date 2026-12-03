@@ -158,7 +158,7 @@ ML-DSA needs the `webcrypto_modern_algorithms` compatibility flag, which turns o
 
 Without the flag, an ML-DSA assertion is rejected before any key is fetched, and `onError` reports the internal reason `alg_unavailable`. An AKP key that publishes its private `priv` seed is never used. A JWKS can be up to 128 KB, which leaves room for an IdP rolling ML-DSA keys out next to its classical ones.
 
-When a cached key doesn't verify an assertion, because the key is missing or because the IdP rotated keys under the same `kid`, the provider refetches the JWKS once. Refetches for an issuer are at least 30 seconds apart, so a stream of forged assertions can't turn into a stream of requests to the IdP.
+When a cached key doesn't verify an assertion, because the key is missing or because the IdP rotated keys under the same `kid`, the provider refetches the JWKS once, past Cloudflare's HTTP cache. Refetches for an issuer are at least 30 seconds apart, failed ones included, so a stream of forged assertions can't turn into a stream of requests to the IdP.
 
 ### One authorization server, many enterprises
 
@@ -184,7 +184,7 @@ enterpriseManagedAuthorization: {
 },
 ```
 
-`onTokenIssued` runs after the grant and token are stored and before the response. If it throws, the error propagates like any unexpected one, the client gets a 500, and the stored token expires unused.
+`onTokenIssued` runs after the grant and token are stored and before the response. If it throws, the error propagates like any unexpected one, the client gets a 500, and the stored token expires unused. The response's `expires_in` counts from when the hook finishes, so a slow audit write shortens it rather than overstating it.
 
 The grant requires client authentication by default. Set `allowPublicClients: true` only when public clients, including CIMD clients, must use it and the ID-JAG trust model is appropriate for the deployment.
 
@@ -221,6 +221,8 @@ enterpriseManagedAuthorization: {
 ```
 
 A Durable Object's input gate holds other requests while a storage call is in flight, so two concurrent redemptions of the same assertion can't both read "unused".
+
+A new store starts empty and never reads the KV markers, so for a short while after you switch an assertion already redeemed under the old store can be redeemed once more. The window is the longest an assertion stays acceptable: `maxAssertionLifetimeSeconds` plus `clockSkewSeconds`, six minutes by default. To close it, have your store also refuse an assertion whose KV marker exists (the key format is in [storage-schema.md](../storage-schema.md#assertion-replay-markers)) for that long after deploying.
 
 ## Client registration policy
 

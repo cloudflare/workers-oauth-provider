@@ -8,9 +8,10 @@
  * check becomes a few lines, not a full integration setup.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { EMA_ID_JAG_JWT_TYPE, EMA_SUPPORTED_JWT_ALGORITHMS, type EmaSupportedAlg } from '../src/ema/constants';
+import { createDefaultJwksProvider } from '../src/ema/jwks';
 import { parseIdJag } from '../src/ema/parser';
 import { emaErrorToWire } from '../src/ema/result';
 import { isJwtAlgorithmAvailable, selectJwk, verifyIdJagSignature } from '../src/ema/signature';
@@ -892,5 +893,82 @@ describe('emaErrorToWire', () => {
     const deniedWire = emaErrorToWire({ reason: 'mapper_denied' });
     expect(threwWire).toEqual({ code: 'invalid_grant', message: 'Assertion was not authorized' });
     expect(threwWire).toEqual(deniedWire);
+  });
+});
+
+describe('createDefaultJwksProvider', () => {
+  const source = { issuer: 'https://idp.example.com', jwksUri: 'https://idp.example.com/jwks.json' };
+  const keySet = (kid: string) => Response.json({ keys: [{ kty: 'RSA', kid, n: 'n', e: 'AQAB' }] });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("lets Cloudflare's HTTP cache answer a normal fetch but not a refresh", async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => keySet('k1'));
+    const provider = createDefaultJwksProvider();
+
+    await provider.fetch(source, { forceRefresh: false, now: 1_000 });
+    await provider.fetch(source, { forceRefresh: true, now: 1_031 });
+
+    const [normal, refresh] = fetchMock.mock.calls.map(([, init]) => init as RequestInit & { cf?: unknown });
+    expect(normal.cf).toEqual({ cacheEverything: true });
+    expect(normal.cache).toBeUndefined();
+    expect(refresh.cache).toBe('no-store');
+    expect(refresh.cf).toBeUndefined();
+  });
+
+  it('retries a refresh without the cache option on a runtime that rejects it', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      // What workerd throws before the cache_option_enabled compatibility date: a plain Error.
+      if ((init as RequestInit).cache)
+        throw new Error("The 'cache' field on 'RequestInitializerDict' is not implemented.");
+      return keySet('k2');
+    });
+    const provider = createDefaultJwksProvider();
+
+    const refreshed = await provider.fetch(source, { forceRefresh: true, now: 1_000 });
+
+    expect(refreshed).toMatchObject({ ok: true, value: { keys: [{ kid: 'k2' }] } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const fallback = fetchMock.mock.calls[1][1] as RequestInit & { cf?: unknown };
+    expect(fallback.cache).toBeUndefined();
+    expect(fallback.cf).toBeUndefined();
+  });
+
+  it('does not retry a refresh that failed for another reason', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network connection lost.'));
+    const provider = createDefaultJwksProvider();
+
+    await expect(provider.fetch(source, { forceRefresh: true, now: 1_000 })).resolves.toMatchObject({
+      ok: false,
+      error: { reason: 'jwks_fetch_failed' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the refresh cool-down after a failed refresh, serving the cached set meanwhile', async () => {
+    let up = true;
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => (up ? keySet('k1') : new Response('down', { status: 503 })));
+    const provider = createDefaultJwksProvider();
+
+    const initial = await provider.fetch(source, { forceRefresh: false, now: 1_000 });
+    up = false;
+    await expect(provider.fetch(source, { forceRefresh: true, now: 1_031 })).resolves.toMatchObject({
+      ok: false,
+      error: { reason: 'jwks_fetch_failed', status: 503 },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    for (const now of [1_032, 1_045, 1_060]) {
+      const during = await provider.fetch(source, { forceRefresh: true, now });
+      expect(during.ok && initial.ok && during.value === initial.value).toBe(true);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await provider.fetch(source, { forceRefresh: true, now: 1_061 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

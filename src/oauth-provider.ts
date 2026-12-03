@@ -4755,17 +4755,27 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     // After the grant and token are stored, before the client sees the token. A throw propagates
     // as an unexpected error (500): the stored token is never returned and expires with its TTL,
     // so a deployer whose audit write fails hands out nothing.
-    await enterpriseOptions.onTokenIssued?.({
-      claims: claims.value.claims,
-      clientInfo,
-      userId: mapped.value.userId,
-      grantId: issued.grantId,
-      resource: configuredResource,
-      scope: issued.scope,
-      expiresIn: ttl.value,
-      request,
-      env,
-    });
+    if (enterpriseOptions.onTokenIssued) {
+      await enterpriseOptions.onTokenIssued({
+        claims: claims.value.claims,
+        clientInfo,
+        userId: mapped.value.userId,
+        grantId: issued.grantId,
+        resource: configuredResource,
+        scope: issued.scope,
+        expiresIn: ttl.value,
+        request,
+        env,
+      });
+
+      // `expires_in` counts from the response (RFC 6749 §5.1), and the token's expiry was fixed
+      // when it was stored, before the hook ran.
+      const remaining = issueNow + ttl.value - Math.floor(Date.now() / 1000);
+      if (remaining <= 0) {
+        throw new Error('enterpriseManagedAuthorization.onTokenIssued outlasted the access token it was given');
+      }
+      return ok({ ...issued.response, expires_in: remaining });
+    }
 
     return ok(issued.response);
   }
@@ -4814,11 +4824,15 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
    * Picks the configured resource an ID-JAG's verified `resource` claim names when the request
    * omits `resource`. With no claim, or a claim naming no configured resource or several, it
    * falls back to the default resource, which throws `invalid_target` when there is none.
+   *
+   * Entries match exactly, as `validateIdJagClaims` will require. The looser lookup a client's
+   * `resource` parameter gets, which also maps a URL with extra query parameters to the resource
+   * covering it, would count entries the validator then refuses.
    */
   private resolveEmaClaimResource(claimResources: string[] | undefined): string {
     const named = new Set<string>();
     for (const entry of claimResources ?? []) {
-      const configured = this.findRequestedResource(entry);
+      const configured = this.findConfiguredResource(entry);
       if (configured) named.add(configured);
     }
     if (named.size === 1) return [...named][0];
