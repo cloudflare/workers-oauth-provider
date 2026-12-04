@@ -35,6 +35,9 @@ const CLIENT_ASSERTION_MAX_LIFETIME_SECONDS = 60 * 60;
 /** Most client JWKS kept in the per-isolate cache; their URLs come from client metadata. */
 const CLIENT_JWKS_CACHE_MAX_ENTRIES = 256;
 
+/** Largest client JWKS accepted. Client assertions don't use ML-DSA, whose larger keys raise the EMA cap. */
+const CLIENT_JWKS_MAX_SIZE_BYTES = 64 * 1024;
+
 /** KV prefix for client assertion replay markers. Stable across versions. */
 const CLIENT_ASSERTION_JTI_KV_PREFIX = 'client-assertion-jti:';
 
@@ -92,7 +95,10 @@ export function readClientAssertionIssuer(assertion: unknown): string | undefine
 
 /** Creates a verifier with its own JWKS cache and replay store. */
 export function createClientAssertionVerifier(): ClientAssertionVerifier {
-  const jwksProvider = createDefaultJwksProvider({ maxEntries: CLIENT_JWKS_CACHE_MAX_ENTRIES });
+  const jwksProvider = createDefaultJwksProvider({
+    maxEntries: CLIENT_JWKS_CACHE_MAX_ENTRIES,
+    maxSizeBytes: CLIENT_JWKS_MAX_SIZE_BYTES,
+  });
   const jtiStore = createKvJtiStore(CLIENT_ASSERTION_JTI_KV_PREFIX);
 
   return {
