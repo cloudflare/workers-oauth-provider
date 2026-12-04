@@ -4756,17 +4756,29 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     // as an unexpected error (500): the stored token is never returned and expires with its TTL,
     // so a deployer whose audit write fails hands out nothing.
     if (enterpriseOptions.onTokenIssued) {
-      await enterpriseOptions.onTokenIssued({
-        claims: claims.value.claims,
-        clientInfo,
-        userId: mapped.value.userId,
-        grantId: issued.grantId,
-        resource: configuredResource,
-        scope: issued.scope,
-        expiresIn: ttl.value,
-        request,
-        env,
-      });
+      try {
+        await enterpriseOptions.onTokenIssued({
+          claims: claims.value.claims,
+          clientInfo,
+          userId: mapped.value.userId,
+          grantId: issued.grantId,
+          resource: configuredResource,
+          scope: issued.scope,
+          expiresIn: ttl.value,
+          request,
+          env,
+        });
+      } catch (error) {
+        // The token endpoint turns an OAuthError into an error response. From this hook it would
+        // be a 400 for a failure the client didn't cause, so it propagates like any other throw.
+        if (error instanceof OAuthError) {
+          const wrapped = new Error(`enterpriseManagedAuthorization.onTokenIssued threw: ${error.message}`);
+          // Set by hand: the library targets ES2021, before `new Error(message, { cause })`.
+          (wrapped as Error & { cause?: unknown }).cause = error;
+          throw wrapped;
+        }
+        throw error;
+      }
 
       // `expires_in` counts from the response (RFC 6749 §5.1), and the token's expiry was fixed
       // when it was stored, before the hook ran.
@@ -4822,8 +4834,10 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
 
   /**
    * Picks the configured resource an ID-JAG's verified `resource` claim names when the request
-   * omits `resource`. With no claim, or a claim naming no configured resource or several, it
-   * falls back to the default resource, which throws `invalid_target` when there is none.
+   * omits `resource`. A claim naming several configured resources throws `invalid_target`, even
+   * when one of them is the default: the client has to say which it wants. With no claim, or one
+   * naming no configured resource, it falls back to the default resource, which throws
+   * `invalid_target` when there is none.
    *
    * Entries match exactly, as `validateIdJagClaims` will require. The looser lookup a client's
    * `resource` parameter gets, which also maps a URL with extra query parameters to the resource
@@ -4836,6 +4850,12 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       if (configured) named.add(configured);
     }
     if (named.size === 1) return [...named][0];
+    if (named.size > 1) {
+      throw new OAuthError('invalid_target', {
+        description: 'The assertion names several resources; the resource parameter must choose one',
+        internal: { category: 'resource-indicator', reason: 'resource_ambiguous' },
+      });
+    }
     return this.resolveNewTokenResource(undefined);
   }
 

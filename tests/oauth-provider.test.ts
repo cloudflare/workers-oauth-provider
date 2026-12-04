@@ -5932,6 +5932,25 @@ describe('OAuthProvider', () => {
       await expect(redeem(provider, client, assertion)).rejects.toThrow('audit log unavailable');
     });
 
+    it('should propagate an OAuthError from onTokenIssued as an unexpected error, not a 400', async () => {
+      const auditError = new OAuthError('invalid_request', { description: 'audit rejected the grant' });
+      const { provider, client } = await createEnterpriseProviderWith({
+        onTokenIssued: async () => {
+          throw auditError;
+        },
+      });
+      const assertion = await createAssertion({ client_id: client.client_id });
+
+      const failure = await redeem(provider, client, assertion).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(OAuthError);
+      expect((failure as Error).message).toContain('onTokenIssued threw: audit rejected the grant');
+      expect((failure as Error & { cause?: unknown }).cause).toBe(auditError);
+    });
+
     it('should reject a non-function onTokenIssued at construction time', () => {
       expect(
         () =>
@@ -17049,11 +17068,47 @@ describe('Enterprise-Managed Authorization on an authorization server with sever
     expect(routed.status).toBe(200);
     await expect(routed.json()).resolves.toMatchObject({ resource: calendarResource });
   });
+
+  it('should require resource for several configured resources even when one is the default', async () => {
+    authorizationServer = new OAuthAuthorizationServer<TestEnv>({
+      issuer,
+      resources: [calendarResource, driveResource],
+      defaultResource: calendarResource,
+      clientRegistrationEndpoint: '/oauth/register',
+      scopesSupported: ['calendar:read', 'drive:read'],
+      enterpriseManagedAuthorization: {
+        trustedIssuers: async ({ iss }) => (iss === idp ? { issuer: idp, jwksUri: `${idp}/jwks.json` } : null),
+        mapClaims: async ({ claims, requestedScope }) => ({
+          userId: `enterprise-${claims.sub}`,
+          scope: requestedScope,
+          props: { subject: claims.sub },
+        }),
+      },
+    });
+    const both = { resource: [calendarResource, driveResource], scope: 'calendar:read' };
+
+    const unrouted = await redeem(await assertion(both));
+    expect(unrouted.status).toBe(400);
+    await expect(unrouted.json()).resolves.toMatchObject({ error: 'invalid_target' });
+
+    const routed = await redeem(await assertion(both), driveResource);
+    expect(routed.status).toBe(200);
+    await expect(routed.json()).resolves.toMatchObject({ resource: driveResource });
+
+    const single = await redeem(await assertion({ resource: driveResource, scope: 'drive:read' }));
+    await expect(single.json()).resolves.toMatchObject({ resource: driveResource });
+  });
 });
 
 type IdJagTestAlg = 'RS256' | 'RS384' | 'RS512' | 'PS256' | 'ES256' | 'ES384' | 'ML-DSA-44' | 'ML-DSA-65' | 'ML-DSA-87';
 
-const ID_JAG_TEST_ALGORITHMS: Record<IdJagTestAlg, { generate: any; sign: any }> = {
+const ID_JAG_TEST_ALGORITHMS: Record<
+  IdJagTestAlg,
+  {
+    generate: Exclude<Parameters<SubtleCrypto['generateKey']>[0], string>;
+    sign: Exclude<Parameters<SubtleCrypto['sign']>[0], string>;
+  }
+> = {
   RS256: {
     generate: {
       name: 'RSASSA-PKCS1-v1_5',
