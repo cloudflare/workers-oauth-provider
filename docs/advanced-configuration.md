@@ -132,9 +132,9 @@ new OAuthProvider({
 
 The provider validates ID-JAG type, signature, issuer, audience, client binding, resource, timestamps, maximum lifetime, and replay identifier. The `typ` header must be `oauth-id-jag+jwt`, in any case and with or without `application/`. The audience must be the authorization server issuer as a string or a single-element array. An ID-JAG whose `iss` is that same issuer is rejected, because the ID-JAG specification (§9.3) forbids redeeming an assertion the server issued itself. Assertions containing `authorization_details` or `cnf`, or a `crit` or `b64` header, fail closed until typed authorization-detail, DPoP and JWS extension processing are implemented. Refresh tokens are not issued for this grant.
 
-The token is bound to the resource the ID-JAG's `resource` claim names, so on an `OAuthAuthorizationServer` with several `resources` the client doesn't have to repeat it. The claim can be one URI or an array; an array is routed by the entry that names a configured resource, and needs a `resource` request parameter when it names several. A `resource` request parameter must name a resource the claim lists. With neither, the token gets `defaultResource`, or the request fails `invalid_target` when there is none. The claim is read only after the signature verifies, so a forged assertion learns nothing about which resources exist. Scopes are capped by the assertion's `scope` claim, when it has one, and by `scopesSupported`, so `mapClaims` can't mint a scope the server wouldn't approve interactively.
+The token is bound to the resource the ID-JAG's `resource` claim names, so on an `OAuthAuthorizationServer` with several `resources` the client doesn't have to repeat it. The claim can be one URI or an array; an array is routed by the entry that names a configured resource, and needs a `resource` request parameter when it names several, even if one of them is `defaultResource`. A `resource` request parameter must name a resource the claim lists. With neither, the token gets `defaultResource`, or the request fails `invalid_target` when there is none. The claim is read only after the signature verifies, so a forged assertion learns nothing about which resources exist. Scopes are capped by the assertion's `scope` claim, when it has one, and by `scopesSupported`, so `mapClaims` can't mint a scope the server wouldn't approve interactively.
 
-`mapClaims` receives the claims typed on `EmaIdJagClaims`: besides the required ones, the optional `email`, `tenant`, `aud_tenant`, `aud_sub`, `sub_id`, `auth_time`, `acr` and `amr`. One of those with another type, such as an `amr` string instead of an array, doesn't fail the request: it is left out of the claims `mapClaims` sees, so the declared types hold, and the provider logs a warning naming the issuer and the claim (never its value). Other IdP claims pass through unchecked.
+`mapClaims` receives the claims typed on `EmaIdJagClaims`: besides the required ones, the optional `email`, `tenant`, `aud_tenant`, `aud_sub`, `sub_id`, `auth_time`, `acr` and `amr`. The provider checks the types of all but `email`, which passes through as it did before. One of the checked claims with another type, such as an `amr` string instead of an array, doesn't fail the request: it is left out of the claims `mapClaims` sees, so the declared types hold, and the provider logs a warning naming the issuer and the claim (never its value). Other IdP claims pass through unchecked.
 
 ### Signing algorithms
 
@@ -184,7 +184,7 @@ enterpriseManagedAuthorization: {
 },
 ```
 
-`onTokenIssued` runs after the grant and token are stored and before the response. If it throws, the error propagates like any unexpected one, the client gets a 500, and the stored token expires unused. The response's `expires_in` counts from when the hook finishes, so a slow audit write shortens it rather than overstating it.
+`onTokenIssued` runs after the grant and token are stored and before the response. If it throws, the error propagates like any unexpected one, the client gets a 500, and the stored token expires unused. That includes an `OAuthError`, which arrives wrapped in an `Error` with the original as `cause`, so the client never sees a 400 for a failure it didn't cause. The response's `expires_in` counts from when the hook finishes, so a slow audit write shortens it rather than overstating it.
 
 The grant requires client authentication by default. Set `allowPublicClients: true` only when public clients, including CIMD clients, must use it and the ID-JAG trust model is appropriate for the deployment.
 
@@ -303,7 +303,7 @@ onError({ code, internal }) {
 | `refresh-token-grant`              | `refresh_token_mismatch`, `refresh_token_expired`, `client_mismatch`, `grant_not_found`             |
 | `token-exchange-grant`             | `subject_token_invalid`, `subject_token_near_expiry`, `requested_ttl_too_short`                     |
 | `enterprise-managed-authorization` | the typed EMA validator reasons (`signature_failed`, `replayed`, `aud_mismatch`, …)                 |
-| `resource-indicator`               | `resource_not_configured`, `resource_grant_mismatch`, `legacy_grant_unbound`                        |
+| `resource-indicator`               | `resource_not_configured`, `resource_grant_mismatch`, `resource_ambiguous`, `legacy_grant_unbound`  |
 | `token-issuance`                   | `kv_rate_limited`, `requested_ttl_too_short`                                                        |
 | `token-revocation`                 | `token_missing`                                                                                     |
 | `client-registration`              | `json_malformed`, `metadata_invalid`, `callback_denied`, `payload_too_large`                        |

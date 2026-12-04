@@ -365,6 +365,9 @@ describe('selectJwk', () => {
   });
 });
 
+type GenerateKeyAlgorithm = Exclude<Parameters<SubtleCrypto['generateKey']>[0], string>;
+type SignAlgorithm = Exclude<Parameters<SubtleCrypto['sign']>[0], string>;
+
 describe('verifyIdJagSignature', () => {
   const encoder = new TextEncoder();
   const signingInput = encoder.encode('eyJhbGciOiJ0ZXN0In0.eyJzdWIiOiJ1c2VyIn0');
@@ -378,14 +381,14 @@ describe('verifyIdJagSignature', () => {
     ES384: { gen: { name: 'ECDSA', namedCurve: 'P-384' }, sign: { name: 'ECDSA', hash: 'SHA-384' } },
   } as const;
 
-  async function signWith(gen: object, sign: object) {
+  async function signWith(gen: GenerateKeyAlgorithm, sign: SignAlgorithm) {
     const rsa = 'hash' in gen && !('namedCurve' in gen);
     const keyPair = (await crypto.subtle.generateKey(
-      rsa ? { ...gen, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) } : (gen as any),
+      rsa ? { ...gen, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) } : gen,
       true,
       ['sign', 'verify']
     )) as CryptoKeyPair;
-    const signature = new Uint8Array(await crypto.subtle.sign(sign as any, keyPair.privateKey, signingInput));
+    const signature = new Uint8Array(await crypto.subtle.sign(sign, keyPair.privateKey, signingInput));
     const jwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey;
     return { jwk, signature };
   }
@@ -405,13 +408,8 @@ describe('verifyIdJagSignature', () => {
 
   describe.runIf(isJwtAlgorithmAvailable('ML-DSA-44'))('ML-DSA (RFC 9964)', () => {
     it.each(['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'] as const)('verifies %s with a public AKP JWK', async (alg) => {
-      const keyPair = (await crypto.subtle.generateKey({ name: alg } as any, true, [
-        'sign',
-        'verify',
-      ])) as CryptoKeyPair;
-      const signature = new Uint8Array(
-        await crypto.subtle.sign({ name: alg } as any, keyPair.privateKey, signingInput)
-      );
+      const keyPair = (await crypto.subtle.generateKey({ name: alg }, true, ['sign', 'verify'])) as CryptoKeyPair;
+      const signature = new Uint8Array(await crypto.subtle.sign({ name: alg }, keyPair.privateKey, signingInput));
       const exported = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey & { pub: string };
       const jwk = { kty: 'AKP', alg, pub: exported.pub, use: 'sig', kid: 'pq' };
       await expect(verifyIdJagSignature({ alg, jwk, signingInput, signature })).resolves.toBe(true);
