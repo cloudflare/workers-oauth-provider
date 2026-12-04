@@ -178,7 +178,12 @@ interface ValidateClaimsInput {
   trustedIssuer: EmaTrustedIssuer;
   expectedAudience: string;
   clientId: string;
-  configuredResource: string;
+  /**
+   * The configured resource the token will be bound to, or a resolver called after the
+   * assertion's own claims (audience, client, time window, scope, resource URI syntax)
+   * have all passed.
+   */
+  configuredResource: string | ((claimResources: string[] | undefined) => string);
   now: number;
   clockSkewSeconds: number;
   maxAssertionLifetimeSeconds: number;
@@ -193,16 +198,16 @@ interface ValidateClaimsInput {
  *   - `iss` is not the expected audience (ID-JAG §9.3: never redeem a self-issued ID-JAG)
  *   - unsupported authorization-bearing claims fail closed
  *   - `client_id` matches the authenticated client
- *   - optional `resource` is a valid RFC 8707 URI, or an array of them, one of which matches
- *     the resource the token is for
- *   - the configured resource is used when `resource` is omitted
- *   - optional `tenant`, `aud_tenant`, `aud_sub`, `acr`, `amr`, `auth_time`, `sub_id` with
- *     another type than `EmaIdJagClaims` declares are dropped and listed in `ignoredClaims`
  *   - `exp` is in the future
  *   - `iat` is not more than `clockSkewSeconds` in the future
  *   - `nbf` (if present) is ≤ `now + clockSkewSeconds`
  *   - `exp - iat` does not exceed `maxAssertionLifetimeSeconds + clockSkewSeconds`
  *   - `scope` (if present) conforms to RFC 6749 §3.3 grammar
+ *   - optional `resource` is a valid RFC 8707 URI, or an array of them, one of which matches
+ *     the resource the token is for
+ *   - the configured resource is used when `resource` is omitted
+ *   - optional `tenant`, `aud_tenant`, `aud_sub`, `acr`, `amr`, `auth_time`, `sub_id` with
+ *     another type than `EmaIdJagClaims` declares are dropped and listed in `ignoredClaims`
  */
 export function validateIdJagClaims(input: ValidateClaimsInput): Result<ValidatedIdJag, EmaValidationError> {
   const { rawClaims, trustedIssuer, expectedAudience, clientId, configuredResource } = input;
@@ -261,18 +266,6 @@ export function validateIdJagClaims(input: ValidateClaimsInput): Result<Validate
     return err({ reason: 'client_id_mismatch', expected: clientId, got: claimClientId.value });
   }
 
-  let resource = configuredResource;
-  if (claimResources.value !== undefined) {
-    const invalid = claimResources.value.find((entry) => !validateResourceUri(entry));
-    if (invalid !== undefined) return err({ reason: 'resource_invalid', resource: invalid });
-    const matched = claimResources.value.find((entry) => resourceMatches(entry, configuredResource));
-    if (matched === undefined) {
-      const got = claimResources.value.length === 1 ? claimResources.value[0] : claimResources.value;
-      return err({ reason: 'resource_mismatch', expected: configuredResource, got });
-    }
-    resource = matched;
-  }
-
   // RFC 7523 §3 rule 4: skew applies to `exp` too, otherwise sub-second
   // clock drift between IdP and AS rejects assertions right at expiry.
   if (exp.value + clockSkewSeconds <= now) {
@@ -310,6 +303,26 @@ export function validateIdJagClaims(input: ValidateClaimsInput): Result<Validate
     assertionScopes = tokens;
   }
 
+  // Resource checks run after the assertion's own validity checks so an expired or
+  // wrong-audience assertion fails `invalid_grant` rather than `invalid_target`.
+  if (claimResources.value !== undefined) {
+    const invalid = claimResources.value.find((entry) => !validateResourceUri(entry));
+    if (invalid !== undefined) return err({ reason: 'resource_invalid', resource: invalid });
+  }
+
+  const targetResource =
+    typeof configuredResource === 'function' ? configuredResource(claimResources.value) : configuredResource;
+
+  let resource = targetResource;
+  if (claimResources.value !== undefined) {
+    const matched = claimResources.value.find((entry) => resourceMatches(entry, targetResource));
+    if (matched === undefined) {
+      const got = claimResources.value.length === 1 ? claimResources.value[0] : claimResources.value;
+      return err({ reason: 'resource_mismatch', expected: targetResource, got });
+    }
+    resource = matched;
+  }
+
   // A malformed optional claim was never checked before it was typed, so it doesn't fail the
   // assertion. It is dropped, so `mapClaims` can trust the declared types, and reported.
   const ignoredClaims = findMalformedIdentityClaims(rawClaims);
@@ -329,7 +342,7 @@ export function validateIdJagClaims(input: ValidateClaimsInput): Result<Validate
     scope,
   };
 
-  return ok({ claims, resource, assertionScopes, ignoredClaims });
+  return ok({ claims, resource, configuredResource: targetResource, assertionScopes, ignoredClaims });
 }
 
 /**
@@ -337,9 +350,7 @@ export function validateIdJagClaims(input: ValidateClaimsInput): Result<Validate
  * (ID-JAG §3.1). `undefined` when the claim is absent. Only the shape is checked here;
  * `validateIdJagClaims` checks each entry is an RFC 8707 URI.
  */
-export function readIdJagResourceClaim(
-  claims: Record<string, unknown>
-): Result<string[] | undefined, EmaValidationError> {
+function readIdJagResourceClaim(claims: Record<string, unknown>): Result<string[] | undefined, EmaValidationError> {
   const value = claims.resource;
   if (value === undefined) return ok(undefined);
   const entries = typeof value === 'string' ? [value] : value;
