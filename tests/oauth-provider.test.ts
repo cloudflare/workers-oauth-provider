@@ -16987,13 +16987,14 @@ describe('Enterprise-Managed Authorization on an authorization server with sever
   });
 
   it('should require resource when an array resource claim names several configured resources', async () => {
-    const both = { resource: [calendarResource, driveResource], scope: 'calendar:read' };
+    const jwt = await assertion({ resource: [calendarResource, driveResource], scope: 'calendar:read' });
 
-    const unrouted = await redeem(await assertion(both));
+    const unrouted = await redeem(jwt);
     expect(unrouted.status).toBe(400);
     await expect(unrouted.json()).resolves.toMatchObject({ error: 'invalid_target' });
 
-    const routed = await redeem(await assertion(both), calendarResource);
+    // The ambiguity error happens before the replay marker, so the same assertion can be retried.
+    const routed = await redeem(jwt, calendarResource);
     expect(routed.status).toBe(200);
     await expect(routed.json()).resolves.toMatchObject({ resource: calendarResource });
   });
@@ -17014,18 +17015,35 @@ describe('Enterprise-Managed Authorization on an authorization server with sever
         }),
       },
     });
-    const both = { resource: [calendarResource, driveResource], scope: 'calendar:read' };
+    const jwt = await assertion({ resource: [calendarResource, driveResource], scope: 'calendar:read' });
 
-    const unrouted = await redeem(await assertion(both));
+    const unrouted = await redeem(jwt);
     expect(unrouted.status).toBe(400);
     await expect(unrouted.json()).resolves.toMatchObject({ error: 'invalid_target' });
 
-    const routed = await redeem(await assertion(both), driveResource);
+    const routed = await redeem(jwt, driveResource);
     expect(routed.status).toBe(200);
     await expect(routed.json()).resolves.toMatchObject({ resource: driveResource });
 
     const single = await redeem(await assertion({ resource: driveResource, scope: 'drive:read' }));
     await expect(single.json()).resolves.toMatchObject({ resource: driveResource });
+  });
+
+  it('should reject an expired multi-resource assertion as invalid_grant rather than invalid_target', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const expired = await assertion({
+      resource: [calendarResource, driveResource],
+      scope: 'calendar:read',
+      iat: now - 400,
+      exp: now - 120,
+    });
+
+    const response = await redeem(expired);
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: 'invalid_grant',
+      error_description: 'Invalid assertion',
+    });
   });
 });
 

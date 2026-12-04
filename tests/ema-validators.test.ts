@@ -621,6 +621,21 @@ describe('validateIdJagClaims', () => {
       });
       expect(r).toMatchObject({ ok: false, error: { reason: 'resource_invalid' } });
     });
+
+    it('reports expiry before resolving or matching resource claims', () => {
+      const resolve = vi.fn(() => 'https://mcp.example.com');
+      const r = validateIdJagClaims({
+        rawClaims: {
+          ...validClaims,
+          resource: ['https://other.example.com', 'https://another.example.com'],
+          exp: claimsArgs.now - claimsArgs.clockSkewSeconds - 1,
+        },
+        ...claimsArgs,
+        configuredResource: resolve,
+      });
+      expect(r).toMatchObject({ ok: false, error: { reason: 'expired' } });
+      expect(resolve).not.toHaveBeenCalled();
+    });
   });
 
   describe('optional identity claims', () => {

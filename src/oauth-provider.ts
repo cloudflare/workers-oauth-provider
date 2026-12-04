@@ -52,7 +52,6 @@ import type { EmaJtiStore, EmaJwksProvider, EmaOptions, EmaTrustedIssuer, JsonWe
 import {
   computeEmaAccessTokenTTL,
   parseEmaScopeParam,
-  readIdJagResourceClaim,
   resolveTrustedIssuer,
   validateEmaMapperResult,
   validateIdJagClaims,
@@ -4629,19 +4628,15 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     if (!verified.ok) return verified;
 
     // The issued token must be audience-restricted to the resource the ID-JAG names (MCP EMA
-    // §5.1), and a client may omit the request parameter. Resolved only once the signature
-    // verifies, so a forged assertion can't learn which resources are configured from whether
-    // it gets invalid_target. validateIdJagClaims then checks the claim against the choice.
-    const claimResources = readIdJagResourceClaim(parsed.value.rawClaims);
-    if (!claimResources.ok) return claimResources;
-    const configuredResource = requestedResource ?? this.resolveEmaClaimResource(claimResources.value);
-
+    // §5.1), and a client may omit the request parameter. Resolved only once the signature and
+    // the assertion's own claims verify, so a forged assertion can't probe configured resources
+    // and an expired or wrong-audience assertion fails `invalid_grant` rather than `invalid_target`.
     const claims = validateIdJagClaims({
       rawClaims: parsed.value.rawClaims,
       trustedIssuer: trustedIssuer.value,
       expectedAudience: trustedIssuer.value.audience ?? this.getAuthorizationServerIssuer(requestUrl),
       clientId: clientInfo.clientId,
-      configuredResource,
+      configuredResource: requestedResource ?? ((claimResources) => this.resolveEmaClaimResource(claimResources)),
       // The signed resource claim must always match the configured canonical
       // identifier exactly.
       now,
@@ -4650,6 +4645,7 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
         enterpriseOptions.maxAssertionLifetimeSeconds ?? EMA_DEFAULT_MAX_ASSERTION_LIFETIME_SECONDS,
     });
     if (!claims.ok) return claims;
+    const configuredResource = claims.value.configuredResource;
     if (claims.value.ignoredClaims.length > 0) {
       // Names only: claim values can carry personal data.
       console.warn(

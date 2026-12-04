@@ -437,6 +437,8 @@ export interface ValidatedIdJagHeader {
 export interface ValidatedIdJag {
   claims: EmaIdJagClaims;
   resource: string;
+  /** Canonical configured resource that `resource` resolved to. */
+  configuredResource: string;
   assertionScopes: string[];
   /** Optional identity claims dropped from `claims` because they had the wrong type. */
   ignoredClaims: string[];
