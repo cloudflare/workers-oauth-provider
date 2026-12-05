@@ -119,10 +119,16 @@ export function requestCarriesResourceQuery(requestUrl: URL, resourceUrl: URL): 
 
 /**
  * The configured resource a client-supplied resource indicator names when it is
- * not an exact match: one with the same origin and path whose query parameters
- * the indicator carries, as a request URL the resource covers would. With
- * several such resources, the one with the most query parameters wins and a tie
- * names none. A value without a query never matches here.
+ * not an exact match. Two shapes qualify, as request URLs the resource covers:
+ *
+ * - the same origin and path, carrying every query parameter of the resource (a
+ *   value without a query never matches this way);
+ * - any path on the origin of a bare-origin resource such as
+ *   `https://mcp.example.com`, which covers every path on its origin, so a client
+ *   that sends the URL it connects to (`https://mcp.example.com/mcp`) names it.
+ *
+ * With several such resources, one at the indicator's own path beats a bare
+ * origin, then the one with the most query parameters wins and a tie names none.
  */
 export function findCoveringResource(requested: string, configured: readonly string[]): string | undefined {
   let url: URL;
@@ -131,18 +137,20 @@ export function findCoveringResource(requested: string, configured: readonly str
   } catch {
     return undefined;
   }
-  if (url.search === '') return undefined;
   const covering = configured
     .map((resource) => ({ resource, url: new URL(resource) }))
-    .filter(
-      (candidate) =>
-        candidate.url.origin === url.origin &&
-        (candidate.url.pathname || '/') === (url.pathname || '/') &&
-        requestCarriesResourceQuery(url, candidate.url)
-    )
-    .map(({ resource, url }) => ({ resource, specificity: [...url.searchParams].length }))
-    .sort((a, b) => b.specificity - a.specificity);
+    .flatMap((candidate) => {
+      if (candidate.url.origin !== url.origin || !requestCarriesResourceQuery(url, candidate.url)) return [];
+      const samePath = (candidate.url.pathname || '/') === (url.pathname || '/');
+      const coversOrigin = candidate.url.pathname === '/' && candidate.url.search === '';
+      if (samePath && url.search !== '') {
+        return [{ resource: candidate.resource, rank: 1, specificity: [...candidate.url.searchParams].length }];
+      }
+      return coversOrigin ? [{ resource: candidate.resource, rank: 0, specificity: 0 }] : [];
+    })
+    .sort((a, b) => b.rank - a.rank || b.specificity - a.specificity);
   if (covering.length === 0) return undefined;
-  if (covering.length > 1 && covering[0].specificity === covering[1].specificity) return undefined;
-  return covering[0].resource;
+  const [best, next] = covering;
+  if (next && next.rank === best.rank && next.specificity === best.specificity) return undefined;
+  return best.resource;
 }
