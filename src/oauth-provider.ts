@@ -6654,6 +6654,23 @@ class OAuthHelpersImpl<Env = Cloudflare.Env> implements OAuthHelpers {
         description: 'Authorization request was sent to an unconfigured endpoint',
       });
     }
+    // RFC 6749 Section 3.1: request parameters MUST NOT be included more than once
+    // (RFC 8707 Section 2.1 allows multiple `resource` parameters).
+    for (const key of [
+      'response_type',
+      'client_id',
+      'redirect_uri',
+      'scope',
+      'state',
+      'code_challenge',
+      'code_challenge_method',
+    ] as const) {
+      if (url.searchParams.getAll(key).length > 1) {
+        throw new AuthorizationError('invalid_request', {
+          description: `Request parameter "${key}" must not be repeated`,
+        });
+      }
+    }
     const responseType = url.searchParams.get('response_type') || '';
     const clientId = url.searchParams.get('client_id') || '';
     const redirectUri = url.searchParams.get('redirect_uri') || '';

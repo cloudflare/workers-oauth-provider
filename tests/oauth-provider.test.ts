@@ -16654,4 +16654,37 @@ describe('user IDs cannot contain ":"', () => {
     const firstPage = await oauth.listUserGrants('a', { limit: 1 });
     expect(firstPage.items.map((grant) => grant.userId)).toEqual(['a']);
   });
+
+  it('rejects repeated OAuth authorization parameters with invalid_request without redirecting', async () => {
+    const oauth = await helpers();
+    const client = await oauth.createClient({
+      redirectUris: ['https://client.example/cb'],
+      tokenEndpointAuthMethod: 'none',
+    });
+
+    const baseParams: Record<string, string> = {
+      response_type: 'code',
+      client_id: client.clientId,
+      redirect_uri: 'https://client.example/cb',
+      scope: 'read',
+      state: 'state-1',
+      code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      code_challenge_method: 'S256',
+    };
+
+    for (const param of Object.keys(baseParams)) {
+      const url = new URL('https://example.com/authorize');
+      for (const [k, v] of Object.entries(baseParams)) {
+        url.searchParams.set(k, v);
+      }
+      url.searchParams.append(param, `${baseParams[param]}-duplicate`);
+
+      await expect(oauth.parseAuthRequest(new Request(url.href))).rejects.toMatchObject({
+        name: 'AuthorizationError',
+        code: 'invalid_request',
+        description: `Request parameter "${param}" must not be repeated`,
+        redirectUri: undefined,
+      });
+    }
+  });
 });
