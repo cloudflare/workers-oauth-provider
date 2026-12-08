@@ -92,7 +92,10 @@ export function readClientAssertionIssuer(assertion: unknown): string | undefine
 
 /** Creates a verifier with its own JWKS cache and replay store. */
 export function createClientAssertionVerifier(): ClientAssertionVerifier {
-  const jwksProvider = createDefaultJwksProvider({ maxEntries: CLIENT_JWKS_CACHE_MAX_ENTRIES });
+  const jwksProvider = createDefaultJwksProvider({
+    maxEntries: CLIENT_JWKS_CACHE_MAX_ENTRIES,
+    refuseRedirects: true,
+  });
   const jtiStore = createKvJtiStore(CLIENT_ASSERTION_JTI_KV_PREFIX);
 
   return {

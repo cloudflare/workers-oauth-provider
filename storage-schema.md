@@ -20,7 +20,7 @@ All keys in the KV namespace follow a consistent pattern to make them easily ide
 | `transaction:`          | Consent and upstream sign-in transactions    | `transaction:5e88…`          |
 | `enterprise-jti:`       | Used ID-JAG assertion identifiers            | `enterprise-jti:9f2c…`       |
 | `client-assertion-jti:` | Used `private_key_jwt` assertion identifiers | `client-assertion-jti:4b1a…` |
-| `cimd:`                 | Last-good Client ID Metadata Documents       | `cimd:7d3e…`                 |
+| `cimd:v2:`              | Last-good Client ID Metadata Documents       | `cimd:v2:7d3e…`              |
 
 ## Data Structures
 
@@ -231,7 +231,7 @@ Markers that make a signed assertion single-use: an enterprise-managed authoriza
 
 The last validated copy of each Client ID Metadata Document, used when the document's host is unavailable. Written only when `clientIdMetadataDocumentEnabled` is on, and not for clients that `clientIdMetadataDocumentFallback` excludes.
 
-**Key format:** `cimd:{sha256(client_id)}`. Hashed because a URL can exceed KV's 512-byte key limit.
+**Key format:** `cimd:v2:{sha256(client_id)}`. Hashed because a URL can exceed KV's 512-byte key limit. Copies under the earlier `cimd:{sha256(client_id)}` keys (1.4.0 and before) are never read, because they may hold a document fetched through a redirect; they expire on their own TTL.
 
 **Value:**
 

@@ -518,6 +518,32 @@ describe('CIMD private_key_jwt client authentication', () => {
       expect(lastInternalError()).toMatchObject({ detail: { reason: 'jwks_fetch_failed' } });
     });
 
+    it('refuses a jwks_uri that redirects, without fetching its target', async () => {
+      // A redirect from a host the client doesn't control, such as an OAuth error redirect on this
+      // server's own host, must not let that host vouch for keys served somewhere else.
+      const key = await generateSigningKey('ES256', 'key-1');
+      const attackerJwks = 'https://attacker.example/jwks.json';
+      serveMetadata({ token_endpoint_auth_method: 'private_key_jwt', jwks_uri: JWKS_URI });
+      documents.set(attackerJwks, () => ({ keys: [key.publicJwk] }));
+      const serve = (url: string) => new Response(JSON.stringify(documents.get(url)?.()), { status: 200 });
+      fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url !== JWKS_URI) return serve(url);
+        // What a fetch that follows redirects would have returned.
+        if (init?.redirect !== 'manual') return serve(attackerJwks);
+        return new Response(null, { status: 302, headers: { Location: attackerJwks } });
+      });
+
+      const response = await exchangeCode(await authorize(), {
+        client_assertion_type: ASSERTION_TYPE,
+        client_assertion: await signAssertion(key),
+      });
+
+      expect(response.status).toBe(401);
+      expect(lastInternalError()).toMatchObject({ detail: { reason: 'jwks_fetch_failed', status: 302 } });
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === attackerJwks)).toBe(false);
+    });
+
     it('holds the client to its token_endpoint_auth_signing_alg', async () => {
       const key = await generateSigningKey('ES256', 'key-1');
       serveMetadata({

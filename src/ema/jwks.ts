@@ -7,7 +7,7 @@
  * `OAuthProvider` instance has its own cache — no cross-instance bleed.
  */
 
-import { OUTBOUND_USER_AGENT } from '../oauth-http';
+import { OUTBOUND_USER_AGENT, isRedirectResponse } from '../oauth-http';
 import {
   EMA_DEFAULT_JWKS_CACHE_TTL_SECONDS,
   EMA_JWKS_FETCH_TIMEOUT_MS,
@@ -32,6 +32,12 @@ interface DefaultJwksProviderOptions {
    * suits a deployer-configured issuer list; set it when the JWKS URLs come from client metadata.
    */
   maxEntries?: number;
+  /**
+   * Refuse a JWKS URL that redirects instead of following it. Set when the URL comes from client
+   * metadata: a redirect from a host the client doesn't control (an OAuth error redirect on this
+   * server's own host) would otherwise let that host vouch for keys served by another.
+   */
+  refuseRedirects?: boolean;
 }
 
 /** Create the default JWKS provider — a closure with its own private cache. */
@@ -67,8 +73,13 @@ export function createDefaultJwksProvider(opts: DefaultJwksProviderOptions = {})
           headers: { Accept: 'application/json', 'User-Agent': OUTBOUND_USER_AGENT },
           signal: abortController.signal,
           cf: { cacheEverything: true },
+          ...(opts.refuseRedirects ? { redirect: 'manual' } : {}),
         } as RequestInit);
 
+        if (opts.refuseRedirects && isRedirectResponse(response)) {
+          await response.body?.cancel().catch(() => undefined);
+          return err({ reason: 'jwks_fetch_failed', status: response.status });
+        }
         if (!response.ok) {
           return err({ reason: 'jwks_fetch_failed', status: response.status });
         }

@@ -1,4 +1,4 @@
-import { OUTBOUND_USER_AGENT } from './oauth-http';
+import { OUTBOUND_USER_AGENT, isRedirectResponse } from './oauth-http';
 import { CLIENT_ASSERTION_ALGORITHMS, isKeyUsableForAlgorithm, type ClientAssertionKeys } from './client-assertion';
 import type { JsonWebKeySet, OAuthJsonWebKey } from './ema/types';
 import { isLoopbackHostname } from './oauth-resource';
@@ -10,11 +10,16 @@ import {
 
 const CIMD_MAX_SIZE_BYTES = 5 * 1024;
 const CIMD_FETCH_TIMEOUT_MS = 10_000;
-const CIMD_CACHE_NAME = 'workers-oauth-provider:cimd:v1';
+// v2: v1 could hold documents fetched through a redirect, cached under a URL that never served them.
+const CIMD_CACHE_NAME = 'workers-oauth-provider:cimd:v2';
 const CIMD_CACHE_MAX_TTL_SECONDS = 7 * 24 * 60 * 60;
 
-/** KV key prefix for the last validated copy of each metadata document. */
-const CIMD_LAST_GOOD_KEY_PREFIX = 'cimd:';
+/**
+ * KV key prefix for the last validated copy of each metadata document. v2: a copy under `cimd:`
+ * could hold a document fetched through a redirect, and an attacker who controls whether that URL
+ * redirects could make it fail instead and so be served the copy. Old keys expire on their own TTL.
+ */
+const CIMD_LAST_GOOD_KEY_PREFIX = 'cimd:v2:';
 /** How long a last-good copy outlives the last successful fetch that wrote it. */
 const CIMD_LAST_GOOD_TTL_SECONDS = 24 * 60 * 60;
 /** An unchanged document is rewritten at most this often, to stay under KV's per-key write limit. */
@@ -627,11 +632,18 @@ async function readJsonWithSizeLimit(
   }
 }
 
+/**
+ * Fetches the document at exactly `metadataUrl`. Redirects are not followed: the client ID is
+ * only an identity when the document came from that URL, so a URL that redirects elsewhere (an
+ * OAuth error redirect on this server's own host, a URL shortener) must not lend its host to a
+ * document served by another (draft-ietf-oauth-client-id-metadata-document-01 and later).
+ */
 function fetchCimdOrigin(metadataUrl: string, signal: AbortSignal): Promise<Response> {
   return fetch(metadataUrl, {
     headers: { Accept: 'application/json', 'Cache-Control': 'no-store', 'User-Agent': OUTBOUND_USER_AGENT },
     signal,
     cache: 'no-store',
+    redirect: 'manual',
   });
 }
 
@@ -870,6 +882,13 @@ export async function fetchClientIdMetadataDocument(
       originUnavailable = true;
       throw error;
     });
+    if (isRedirectResponse(response)) {
+      await response.body?.cancel().catch(() => undefined);
+      // The URL doesn't serve a document, so no copy stands for it. Not an outage, so nothing
+      // falls back.
+      await deleteLastGoodDocument(store, metadataUrl);
+      throw new Error(`Client metadata URL redirects (HTTP ${response.status}); redirects are not followed`);
+    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       originUnavailable = isOriginOutageStatus(response.status);

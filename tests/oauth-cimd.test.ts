@@ -962,6 +962,70 @@ describe('Client ID Metadata Document (CIMD)', () => {
     });
   });
 
+  describe('Redirects', () => {
+    // The client ID is an identity only when the document came from that URL. An OAuth error
+    // redirect on this server's own host would otherwise let any document be shown under it.
+    const gadgetUrl = 'https://example.com/authorize?response_type=token&client_id=dcr-client&state=x';
+    const attackerDocument = {
+      client_id: gadgetUrl,
+      client_name: 'Spoofed Client',
+      redirect_uris: ['https://attacker.example/cb'],
+      token_endpoint_auth_method: 'none',
+    };
+    const gadgetAuthRequest = () =>
+      createMockRequest(
+        `https://example.com/authorize?client_id=${encodeURIComponent(gadgetUrl)}&redirect_uri=${encodeURIComponent('https://attacker.example/cb')}&response_type=code&state=s&code_challenge=test-challenge&code_challenge_method=S256`,
+        'GET'
+      );
+
+    it('asks fetch not to follow redirects', async () => {
+      const cimdUrl = 'https://client.example.com/oauth/metadata.json';
+      globalThis.fetch = vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          createMockFetchResponse({
+            client_id: cimdUrl,
+            client_name: 'Test Client',
+            redirect_uris: ['https://client.example.com/callback'],
+            token_endpoint_auth_method: 'none',
+          })
+        )
+      );
+
+      await oauthProvider.fetch(
+        createMockRequest(
+          `https://example.com/authorize?client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent('https://client.example.com/callback')}&response_type=code&state=s&code_challenge=test-challenge&code_challenge_method=S256`,
+          'GET'
+        ),
+        mockEnv,
+        mockCtx
+      );
+      expect(globalThis.fetch).toHaveBeenCalledWith(cimdUrl, expect.objectContaining({ redirect: 'manual' }));
+    });
+
+    it.each([301, 302, 303, 307, 308])('refuses a client ID URL that answers %i', async (status) => {
+      globalThis.fetch = vi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(new Response(null, { status, headers: { Location: 'https://attacker.example/doc.json' } }))
+        );
+
+      await expect(oauthProvider.fetch(gadgetAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+      expect(warnSpy).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('redirects are not followed'));
+      // Only the client ID URL itself was requested; the redirect target never was.
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a document the runtime fetched through a redirect anyway', async () => {
+      globalThis.fetch = vi.fn().mockImplementation(() => {
+        const response = createMockFetchResponse(attackerDocument);
+        Object.defineProperty(response, 'redirected', { value: true });
+        return Promise.resolve(response);
+      });
+
+      await expect(oauthProvider.fetch(gadgetAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+    });
+  });
+
   describe('Last-good copy', () => {
     const cimdUrl = 'https://client.example.com/oauth/metadata.json';
     const validMetadata = {
@@ -975,10 +1039,11 @@ describe('Client ID Metadata Document (CIMD)', () => {
         `https://example.com/authorize?client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent('https://client.example.com/callback')}&response_type=code&state=test-state&code_challenge=test-challenge&code_challenge_method=S256`,
         'GET'
       );
-    const lastGoodKey = async () => {
+    const urlHash = async () => {
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cimdUrl));
-      return `cimd:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+      return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
     };
+    const lastGoodKey = async () => `cimd:v2:${await urlHash()}`;
     /** Resolve the client once against a healthy origin, which stores the last-good copy. */
     const resolveOnceFromOrigin = async (metadata: object = validMetadata) => {
       globalThis.fetch = vi.fn().mockImplementation(() => Promise.resolve(createMockFetchResponse(metadata)));
@@ -1076,6 +1141,39 @@ describe('Client ID Metadata Document (CIMD)', () => {
       // A later outage cannot bring a withdrawn document back.
       await expect(oauthProvider.fetch(cimdAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
       expect(await mockEnv.OAUTH_KV.get(await lastGoodKey())).toBeNull();
+    });
+
+    it('deletes the last-good copy when the origin answers with a redirect', async () => {
+      // A copy kept before redirects were refused may hold a document from the redirect's target.
+      await resolveOnceFromOrigin();
+      globalThis.fetch = vi
+        .fn()
+        .mockImplementationOnce(() =>
+          Promise.resolve(new Response(null, { status: 302, headers: { Location: 'https://elsewhere.example/' } }))
+        )
+        .mockImplementation(() => Promise.resolve(new Response('Not Found', { status: 404 })));
+
+      await expect(oauthProvider.fetch(cimdAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+      await expect(oauthProvider.fetch(cimdAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+      expect(await mockEnv.OAUTH_KV.get(await lastGoodKey())).toBeNull();
+    });
+
+    it.each([
+      ['answers 503', () => Promise.resolve(new Response('unavailable', { status: 503 }))],
+      ['is unreachable', () => Promise.reject(new TypeError('Network connection lost'))],
+    ])('does not serve a copy stored before redirects were refused when the origin %s', async (_label, outage) => {
+      // 1.4.0 and earlier stored copies under `cimd:`, and one may hold a document fetched through
+      // a redirect. The attacker controls whether that URL redirects, fails or hangs, so it must not
+      // be able to make an outage serve the copy.
+      const spoofed = { ...validMetadata, client_name: 'Spoofed Client' };
+      await mockEnv.OAUTH_KV.put(
+        `cimd:${await urlHash()}`,
+        JSON.stringify({ document: JSON.stringify(spoofed), storedAt: Math.floor(Date.now() / 1000) })
+      );
+      globalThis.fetch = vi.fn().mockImplementation(outage);
+
+      await expect(oauthProvider.fetch(cimdAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+      expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('using copy stored'));
     });
 
     it('does not mask a fresh document that fails validation', async () => {
