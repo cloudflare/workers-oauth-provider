@@ -7,7 +7,8 @@ import {
 
 const CIMD_MAX_SIZE_BYTES = 5 * 1024;
 const CIMD_FETCH_TIMEOUT_MS = 10_000;
-const CIMD_CACHE_NAME = 'workers-oauth-provider:cimd:v1';
+// v2: v1 could hold documents fetched through a redirect, cached under a URL that never served them.
+const CIMD_CACHE_NAME = 'workers-oauth-provider:cimd:v2';
 const CIMD_CACHE_MAX_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /** Human-readable and key-discovery client metadata shared by DCR and CIMD clients. */
@@ -456,12 +457,24 @@ async function readJsonWithSizeLimit(
   }
 }
 
+/**
+ * Fetches the document at exactly `metadataUrl`. Redirects are not followed: the client ID is
+ * only an identity when the document came from that URL, so a URL that redirects elsewhere (an
+ * OAuth error redirect on this server's own host, a URL shortener) must not lend its host to a
+ * document served by another (draft-ietf-oauth-client-id-metadata-document-01 and later).
+ */
 function fetchCimdOrigin(metadataUrl: string, signal: AbortSignal): Promise<Response> {
   return fetch(metadataUrl, {
     headers: { Accept: 'application/json', 'Cache-Control': 'no-store', 'User-Agent': OUTBOUND_USER_AGENT },
     signal,
     cache: 'no-store',
+    redirect: 'manual',
   });
+}
+
+/** Whether the response came from anywhere but the URL that was asked for. */
+function isRedirectResponse(response: Response): boolean {
+  return response.redirected || (response.status >= 300 && response.status < 400);
 }
 
 async function openCimdCache(): Promise<Cache | undefined> {
@@ -567,6 +580,10 @@ export async function fetchClientIdMetadataDocument(
     if (cachedDocument) return cachedDocument;
 
     const response = await fetchCimdOrigin(metadataUrl, abortController.signal);
+    if (isRedirectResponse(response)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Client metadata URL redirects (HTTP ${response.status}); redirects are not followed`);
+    }
     if (!response.ok) {
       throw new Error(`Failed to fetch client metadata: HTTP ${response.status}`);
     }

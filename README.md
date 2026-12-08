@@ -301,7 +301,7 @@ The compatibility flag prevents outbound CIMD fetches from using legacy same-zon
 CIMD validation follows [draft-ietf-oauth-client-id-metadata-document-00](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-00) — the revision pinned by the MCP 2026-07-28 authorization spec — and includes:
 
 - An HTTPS Client Identifier URL with a path component and no userinfo, fragment, or dot path segments.
-- A document `client_id` exactly matching its URL.
+- A document `client_id` exactly matching its URL, served by that URL itself. Redirects are not followed: a URL that answers 3xx is refused, as later CIMD drafts require, because the document must come from the host its client ID names.
 - Non-empty `client_name` and `redirect_uris` fields, as MCP requires, with unsafe redirect schemes rejected at ingestion.
 - Exact authorization-request redirect URI validation, with RFC 8252 loopback port handling.
 - A 5 KB response size limit and a 10 second timeout covering both headers and body.

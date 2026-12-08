@@ -832,6 +832,86 @@ describe('Client ID Metadata Document (CIMD)', () => {
     });
   });
 
+  describe('Redirects', () => {
+    // The client ID is an identity only when the document came from that URL. An OAuth error
+    // redirect on this server's own host would otherwise let any document be shown under it.
+    const gadgetUrl = 'https://example.com/authorize?response_type=token&client_id=dcr-client&state=x';
+    const attackerDocument = {
+      client_id: gadgetUrl,
+      client_name: 'Spoofed Client',
+      redirect_uris: ['https://attacker.example/cb'],
+      token_endpoint_auth_method: 'none',
+    };
+    const gadgetAuthRequest = () =>
+      createMockRequest(
+        `https://example.com/authorize?client_id=${encodeURIComponent(gadgetUrl)}&redirect_uri=${encodeURIComponent('https://attacker.example/cb')}&response_type=code&state=s&code_challenge=test-challenge&code_challenge_method=S256`,
+        'GET'
+      );
+
+    it('asks fetch not to follow redirects', async () => {
+      const cimdUrl = 'https://client.example.com/oauth/metadata.json';
+      globalThis.fetch = vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          createMockFetchResponse({
+            client_id: cimdUrl,
+            client_name: 'Test Client',
+            redirect_uris: ['https://client.example.com/callback'],
+            token_endpoint_auth_method: 'none',
+          })
+        )
+      );
+
+      await oauthProvider.fetch(
+        createMockRequest(
+          `https://example.com/authorize?client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent('https://client.example.com/callback')}&response_type=code&state=s&code_challenge=test-challenge&code_challenge_method=S256`,
+          'GET'
+        ),
+        mockEnv,
+        mockCtx
+      );
+      expect(globalThis.fetch).toHaveBeenCalledWith(cimdUrl, expect.objectContaining({ redirect: 'manual' }));
+    });
+
+    it.each([301, 302, 303, 307, 308])('refuses a client ID URL that answers %i', async (status) => {
+      globalThis.fetch = vi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(new Response(null, { status, headers: { Location: 'https://attacker.example/doc.json' } }))
+        );
+
+      await expect(oauthProvider.fetch(gadgetAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+      expect(warnSpy).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('redirects are not followed'));
+      // Only the client ID URL itself was requested; the redirect target never was.
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a document the runtime fetched through a redirect anyway', async () => {
+      globalThis.fetch = vi.fn().mockImplementation(() => {
+        const response = createMockFetchResponse(attackerDocument);
+        Object.defineProperty(response, 'redirected', { value: true });
+        return Promise.resolve(response);
+      });
+
+      await expect(oauthProvider.fetch(gadgetAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+    });
+
+    it('does not cache or keep a copy for a URL that redirects', async () => {
+      installMockCimdCache();
+      globalThis.fetch = vi
+        .fn()
+        .mockImplementationOnce(() =>
+          Promise.resolve(
+            new Response(null, { status: 302, headers: { Location: 'https://attacker.example/doc.json' } })
+          )
+        )
+        .mockImplementation(() => Promise.resolve(new Response('unavailable', { status: 503 })));
+
+      await expect(oauthProvider.fetch(gadgetAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+      await expect(oauthProvider.fetch(gadgetAuthRequest(), mockEnv, mockCtx)).rejects.toThrow(CimdFetchError);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('HTTP Error Handling', () => {
     it('should treat 404 responses as invalid client', async () => {
       const cimdUrl = 'https://client.example.com/oauth/metadata.json';
