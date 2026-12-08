@@ -1,5 +1,11 @@
 # @cloudflare/workers-oauth-provider
 
+## 0.10.6
+
+### Patch Changes
+
+- [#439](https://github.com/cloudflare/workers-oauth-provider/pull/439) [`7b1fb02`](https://github.com/cloudflare/workers-oauth-provider/commit/7b1fb0234e761967508b8b9392449f8b96e34d14) Thanks [@sam-huckaby](https://github.com/sam-huckaby)! - Harden Client ID Metadata Document handling. Client metadata documents are now fetched without following HTTP redirects, and a client ID URL that redirects is refused. Documents cached by earlier versions are refreshed: the Cache API cache is renamed, so each client's document is fetched once more after upgrading.
+
 ## 0.10.5
 
 ### Patch Changes
