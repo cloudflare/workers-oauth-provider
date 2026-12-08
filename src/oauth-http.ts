@@ -14,6 +14,16 @@ import { version } from '../package.json';
 export const OUTBOUND_USER_AGENT = `workers-oauth-provider/${version} (+https://github.com/cloudflare/workers-oauth-provider)`;
 
 /**
+ * Whether a response came from anywhere but the URL that was asked for: a 3xx returned by a
+ * `redirect: 'manual'` fetch, or a response the runtime reached by following a redirect anyway.
+ * Fetches whose URL is an identity (Client ID Metadata Documents, a CIMD client's `jwks_uri`)
+ * refuse both, so a host the client doesn't control can't vouch for content served by another.
+ */
+export function isRedirectResponse(response: Response): boolean {
+  return response.redirected || (response.status >= 300 && response.status < 400);
+}
+
+/**
  * Adds CORS headers for a browser client. The request's `Origin` is reflected: bearer tokens are
  * not ambient credentials, so any origin may present one it holds. Browser OAuth and MCP clients
  * need `WWW-Authenticate` (discovery, step-up) and `Retry-After` (backoff) exposed. Headers the
