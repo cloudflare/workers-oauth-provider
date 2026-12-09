@@ -11678,7 +11678,7 @@ describe('OAuthProvider', () => {
       const originalGet = mockEnv.OAUTH_KV.get.bind(mockEnv.OAUTH_KV);
 
       let deletedMidRefresh = false;
-      const getSpy = vi.spyOn(mockEnv.OAUTH_KV, 'get').mockImplementation(async (key: any, opts?: any) => {
+      const getSpy = vi.spyOn(mockEnv.OAUTH_KV, 'get').mockImplementation(async (key, opts) => {
         const value = await originalGet(key, opts);
         if (!deletedMidRefresh && key === grantKey && opts?.type === 'json' && value !== null) {
           // Delete the grant right after the initial refresh read, before saveGrantWithTTL.
@@ -11704,7 +11704,7 @@ describe('OAuthProvider', () => {
       const grantKey = `grant:${userId}:${grantId}`;
       const originalPut = mockEnv.OAUTH_KV.put.bind(mockEnv.OAUTH_KV);
 
-      const putSpy = vi.spyOn(mockEnv.OAUTH_KV, 'put').mockImplementation(async (key: any, val: any, opts?: any) => {
+      const putSpy = vi.spyOn(mockEnv.OAUTH_KV, 'put').mockImplementation(async (key, val, opts) => {
         if (typeof key === 'string' && key.startsWith('revoked_grant:')) {
           throw new Error('KV PUT failed: 429 Too Many Requests (write quota exceeded)');
         }
