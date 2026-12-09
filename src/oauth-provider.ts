@@ -7364,9 +7364,14 @@ class OAuthHelpersImpl<Env = Cloudflare.Env> implements OAuthHelpers {
       providerOptions?.refreshTokenTTL || 30 * 24 * 60 * 60
     );
     if (typeof this.env.OAUTH_KV.put === 'function') {
-      await this.env.OAUTH_KV.put(`revoked_grant:${userId}:${grantId}`, '1', {
-        expirationTtl: tombstoneTTL,
-      });
+      try {
+        await this.env.OAUTH_KV.put(`revoked_grant:${userId}:${grantId}`, '1', {
+          expirationTtl: tombstoneTTL,
+        });
+      } catch {
+        // Best-effort tombstone: still proceed with deleting tokens and the grant if KV write
+        // quota is exhausted so revocation is not blocked when list/delete quota remains.
+      }
     }
 
     // Delete all access tokens associated with this grant

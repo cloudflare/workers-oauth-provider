@@ -11698,6 +11698,29 @@ describe('OAuthProvider', () => {
       }
     });
 
+    it('should still delete tokens and grant when tombstone write fails (e.g. KV write quota)', async () => {
+      const tokens = await issueTokens();
+      const [userId, grantId] = tokens.access_token.split(':');
+      const grantKey = `grant:${userId}:${grantId}`;
+      const originalPut = mockEnv.OAUTH_KV.put.bind(mockEnv.OAUTH_KV);
+
+      const putSpy = vi.spyOn(mockEnv.OAUTH_KV, 'put').mockImplementation(async (key: any, val: any, opts?: any) => {
+        if (typeof key === 'string' && key.startsWith('revoked_grant:')) {
+          throw new Error('KV PUT failed: 429 Too Many Requests (write quota exceeded)');
+        }
+        return originalPut(key, val, opts);
+      });
+
+      try {
+        await mockEnv.OAUTH_PROVIDER!.revokeGrant(grantId, userId);
+        expect(await mockEnv.OAUTH_KV.get(grantKey)).toBeNull();
+        expect((await callApi(tokens.access_token)).status).toBe(401);
+        expect((await refreshWith(tokens.refresh_token)).status).toBe(400);
+      } finally {
+        putSpy.mockRestore();
+      }
+    });
+
     it('should not revoke refresh tokens belonging to a different client (RFC 7009 §2.1)', async () => {
       const tokens = await issueTokens();
       const otherClient = await registerOtherClient();
