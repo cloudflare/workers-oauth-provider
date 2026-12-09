@@ -191,7 +191,7 @@ mapClaims: async ({ agent, requestedScope, env }) =>
 
 Match subjects exactly: a Preview's subject is `worker:<id>:preview:<id>`, so a prefix match would admit every Preview.
 
-These are identity tokens (`typ: JWT`), not Workload Authorization Grants, which is why the registration lists the `typ`; a server that follows the draft to the letter refuses them, and each Worker is one identity. To issue real grants from the same identity, put a Workload Identity Provider in front of it.
+These are identity tokens (`typ: JWT`), not Workload Authorization Grants, which is why the registration lists the `typ`; a server that follows the draft to the letter refuses them, and each Worker is one identity. To issue real grants from the same identity, put a Workload Identity Provider in front of it. [`examples/workload-agents`](../examples/workload-agents) has both: a Workers AI agent whose platform checks the Worker's Cloudflare token and signs a grant (`typ: oauth-wag+jwt`) naming the agent, and the direct path above.
 
 **Shared issuers.** When one issuer signs for many organizations, as Claude Tag's does, a registration without `tenant` accepts every one of them. Always name the claim that identifies yours.
 

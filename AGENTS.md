@@ -51,7 +51,8 @@ workers-oauth-provider/
 │   └── mocks/
 │       └── cloudflare-workers.ts
 ├── examples/                  # Runnable Workers, typechecked and e2e-tested in workerd
-│   └── split-workers/         # The README quick start in full, e2e-tested
+│   ├── split-workers/         # The README quick start in full, e2e-tested
+│   └── workload-agents/       # A Workers AI agent, its platform (a Workload Identity Provider rooted in oidc_tokens), people through Access, an Access bridge, e2e-tested
 ├── conformance/               # Black-box MCP authorization conformance matrix
 │   ├── README.md              # Scope, revision coverage, and traceability
 │   ├── shared.ts              # Typed Worker RPC contract and fixture constants

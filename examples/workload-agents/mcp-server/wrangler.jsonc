@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "wag-mcp-server",
+  "main": "index.ts",
+  "compatibility_date": "2026-07-29",
+  "workers_dev": false,
+  "routes": [{ "pattern": "mcp.example.com", "custom_domain": true }],
+  "vars": { "RESOURCE": "https://mcp.example.com/mcp", "AUTH_ISSUER": "https://auth.example.com" },
+  // Tokens are validated by calling the auth-server Worker's validateToken() over this binding.
+  "services": [{ "binding": "AUTH_SERVER", "service": "wag-auth-server" }],
+  // Optional: the server's own log of who called which tool, for an admin page to show.
+  "durable_objects": { "bindings": [{ "name": "CALL_LOG", "class_name": "CallLog" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CallLog"] }],
+  // Builds against this repository's source. Delete this in your own project.
+  "alias": { "@cloudflare/workers-oauth-provider": "../../../src/oauth-provider.ts" },
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "wag-demo-platform",
+  "main": "index.ts",
+  "compatibility_date": "2026-07-29",
+  // Its issuer identifier is the origin it is served at. Must be public: servers fetch its keys.
+  "workers_dev": false,
+  "routes": [{ "pattern": "platform.example.com", "custom_domain": true }],
+  "vars": {
+    "ISSUER": "https://platform.example.com",
+    // The account whose Workers run this platform's agents, and which agents each Worker runs, by
+    // the exact subject its `wrangler deploy` printed. A Worker may run several.
+    "CLOUDFLARE_ACCOUNT_ID": "<your account ID>",
+    "AGENTS": {
+      "worker:<the agent Worker's ID>": [{ "agent": "release-bot", "nickname": "Release bot" }],
+    },
+  },
+  // SIGNING_KEY is a secret: an ES256 private JWK. See the README for a one-line way to make one.
+}

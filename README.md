@@ -60,7 +60,7 @@ export default new OAuthResourceServer<Env, AuthProps>({
 });
 ```
 
-**[`examples/split-workers`](examples/split-workers)** has both Workers in full, including the `/authorize` handler and `wrangler.jsonc`, with an end-to-end test that runs them in workerd.
+**[`examples/split-workers`](examples/split-workers)** has both Workers in full, including the `/authorize` handler and `wrangler.jsonc`, with an end-to-end test that runs them in workerd. **[`examples/workload-agents`](examples/workload-agents)** adds agents: a Workers AI agent whose platform turns its Worker's own `oidc_tokens` identity into Workload Authorization Grants (experimental), Claude agents that send the same grants, and people through Cloudflare Access.
 
 The resource server publishes its RFC 9728 metadata, answers unauthenticated requests with a challenge pointing at it, and accepts only tokens issued for its own resource. The handler owns authorization beyond that: scopes, ownership, tenancy.
 
