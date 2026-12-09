@@ -92,10 +92,14 @@ describe('consent transactions', () => {
 
     // MCP best practices: __Host- cookie, CSRF protection, and no framing of the consent page.
     const [cookie] = consent.headers.getSetCookie();
-    // One cookie per transaction, named after its hash and holding the full hash.
     expect(cookie).toMatch(
-      /^__Host-oauth-consent-([0-9a-f]{16})=\1[0-9a-f]{48}; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/
+      /^__Host-oauth-consent-[0-9a-f]{16}=[0-9a-f]{64}; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/
     );
+    const [cookieName, cookieValue] = cookie.split(';')[0].split('=');
+    const handleHashDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(consent.handle));
+    const handleHash = [...new Uint8Array(handleHashDigest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    expect(cookieName).toBe(`__Host-oauth-consent-${handleHash.slice(0, 16)}`);
+    expect(cookieValue).not.toBe(handleHash);
     expect(consent.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'none'");
     expect(consent.headers.get('X-Frame-Options')).toBe('DENY');
     expect(consent.headers.get('Cache-Control')).toBe('no-store');
