@@ -209,11 +209,12 @@ Short-lived records written by the consent and upstream sign-in helpers (`beginC
     "state": "client-state",
     "resource": "https://mcp.example.com/mcp"
   },
+  "bindingHash": "sha256 hex of the independent 256-bit binding cookie secret",
   "data": { "verifier": "deployer data, e.g. the third party's PKCE verifier" }
 }
 ```
 
-The browser holds a matching `__Host-` binding cookie per transaction, named `{prefix}consent-{first 16 hex of the hash}` or `{prefix}upstream-…` and holding the full hash.
+The browser holds a matching `__Host-` binding cookie per transaction, named `{prefix}consent-{first 16 hex of the hash}` or `{prefix}upstream-…` and holding an independent 256-bit random hex secret whose SHA-256 is sealed in `bindingHash`. Records written by 1.4.1 and earlier lack `bindingHash` and fail closed, so upgrading from 1.4.1 or earlier requires an atomic cutover rather than a mixed-version gradual rollout; in-flight authorizations restart.
 
 **TTL:** 600 seconds. Deleted on first successful use (`approveConsent()`, `denyConsent()`, `finishUpstream()`); KV cannot make that read-then-delete atomic.
 
