@@ -11648,6 +11648,56 @@ describe('OAuthProvider', () => {
       expect((await refreshWith(tokens.refresh_token)).status).toBe(400);
     });
 
+    it('should reject stale bearer and refresh calls via revocation tombstone under eventual consistency', async () => {
+      const tokens = await issueTokens();
+      const [userId, grantId] = tokens.access_token.split(':');
+      const grantKey = `grant:${userId}:${grantId}`;
+      const staleGrant = await mockEnv.OAUTH_KV.get(grantKey);
+      const tokenList = await mockEnv.OAUTH_KV.list({ prefix: `token:${userId}:${grantId}:` });
+      const tokenKey = tokenList.keys[0].name;
+      const staleToken = await mockEnv.OAUTH_KV.get(tokenKey);
+
+      await mockEnv.OAUTH_PROVIDER!.revokeGrant(grantId, userId);
+
+      // Simulate KV eventual consistency: stale grant and token reads still return old data,
+      // while the revocation tombstone is present.
+      await mockEnv.OAUTH_KV.put(grantKey, staleGrant!);
+      await mockEnv.OAUTH_KV.put(tokenKey, staleToken!);
+
+      expect(await mockEnv.OAUTH_PROVIDER!.unwrapToken(tokens.access_token)).toBeNull();
+      expect((await callApi(tokens.access_token)).status).toBe(401);
+      const refreshRes = await refreshWith(tokens.refresh_token);
+      expect(refreshRes.status).toBe(400);
+      expect((await refreshRes.json<any>()).error).toBe('invalid_grant');
+    });
+
+    it('should not resurrect a grant deleted during the refresh read-then-write window', async () => {
+      const tokens = await issueTokens();
+      const [userId, grantId] = tokens.access_token.split(':');
+      const grantKey = `grant:${userId}:${grantId}`;
+      const originalGet = mockEnv.OAUTH_KV.get.bind(mockEnv.OAUTH_KV);
+
+      let deletedMidRefresh = false;
+      const getSpy = vi.spyOn(mockEnv.OAUTH_KV, 'get').mockImplementation(async (key: any, opts?: any) => {
+        const value = await originalGet(key, opts);
+        if (!deletedMidRefresh && key === grantKey && opts?.type === 'json' && value !== null) {
+          // Delete the grant right after the initial refresh read, before saveGrantWithTTL.
+          deletedMidRefresh = true;
+          await mockEnv.OAUTH_KV.delete(grantKey);
+        }
+        return value;
+      });
+
+      try {
+        const refreshRes = await refreshWith(tokens.refresh_token);
+        expect(refreshRes.status).toBe(400);
+        expect((await refreshRes.json<any>()).error).toBe('invalid_grant');
+        expect(await originalGet(grantKey)).toBeNull();
+      } finally {
+        getSpy.mockRestore();
+      }
+    });
+
     it('should not revoke refresh tokens belonging to a different client (RFC 7009 §2.1)', async () => {
       const tokens = await issueTokens();
       const otherClient = await registerOtherClient();
