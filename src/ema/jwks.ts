@@ -120,11 +120,12 @@ export function createDefaultJwksProvider(opts: DefaultJwksProviderOptions = {})
 /**
  * Streaming JSON reader that rejects responses exceeding `maxBytes`.
  * Bounds memory consumption before we attempt to JSON-parse the body.
+ * Also used for WAG issuer discovery documents (`src/wag/keys.ts`).
  */
-async function readJsonWithSizeLimit(
+export async function readJsonWithSizeLimit(
   response: Response,
   maxBytes: number
-): Promise<{ ok: true; value: { keys?: unknown } } | { ok: false }> {
+): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false }> {
   if (!response.body) return { ok: false };
 
   const reader = response.body.getReader();
@@ -157,7 +158,7 @@ async function readJsonWithSizeLimit(
     if (typeof parsed !== 'object' || parsed === null) {
       return { ok: false };
     }
-    return { ok: true, value: parsed as { keys?: unknown } };
+    return { ok: true, value: parsed as Record<string, unknown> };
   } catch {
     return { ok: false };
   }

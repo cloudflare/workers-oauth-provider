@@ -59,6 +59,26 @@ import {
   validateIdJagHeader,
 } from './ema/validators';
 import {
+  WAG_CLIENT_ID,
+  WAG_DEFAULT_ACCESS_TOKEN_TTL_SECONDS,
+  WAG_DEFAULT_MAX_ASSERTION_LIFETIME_SECONDS,
+  WAG_GRANT_PROFILE,
+  WAG_JTI_KV_PREFIX,
+} from './wag/constants';
+import { createWagKeyResolver, type WagKeyResolver } from './wag/keys';
+import { wagErrorToWire, type WagValidationError } from './wag/result';
+import type { WagOptions, WagRegistration } from './wag/types';
+import {
+  acceptsWagJwtType,
+  deriveWagAgent,
+  matchWagRegistration,
+  peekAssertionJwtType,
+  validateWagClaims,
+  validateWagHeader,
+  validateWagMapperResult,
+  wagReplayScope,
+} from './wag/validators';
+import {
   foldResourceSchemeAndHost,
   hasAcceptedCanonicalScheme,
   isLoopbackHostname,
@@ -103,6 +123,18 @@ export type {
   EmaTrustedIssuerResolverInput,
 } from './ema/types';
 export type { EmaValidationError } from './ema/result';
+export type {
+  WagAgent,
+  WagClaims,
+  WagClaimsMapper,
+  WagClaimsMapperInput,
+  WagClaimsMapperResult,
+  WagOptions,
+  WagRegistration,
+  WagRegistrationResolver,
+  WagRegistrationResolverInput,
+} from './wag/types';
+export type { WagValidationError } from './wag/result';
 
 const PROTECTED_RESOURCE_WELL_KNOWN_PREFIX = '/.well-known/oauth-protected-resource';
 const NO_CACHE_HEADERS = { 'Cache-Control': 'no-store', Pragma: 'no-cache' } as const;
@@ -573,6 +605,18 @@ export interface OAuthProviderOptions<Env = Cloudflare.Env> {
    * still evolving. Trusted issuers and a claim mapper are required.
    */
   enterpriseManagedAuthorization?: EmaOptions<Env>;
+
+  /**
+   * Experimental support for the Workload Authorization Grant (draft-carleton-workload-authz-grant).
+   * When enabled, the token endpoint accepts grants signed by a trusted Workload Identity
+   * Provider that name one agent, using the JWT bearer grant type, with no client registration.
+   * Tokens issued this way carry no refresh token.
+   *
+   * This feature is opt-in because the draft is still evolving. Trusted issuers and a claim
+   * mapper are required. Can be combined with `enterpriseManagedAuthorization`: assertions are
+   * routed by their JWT `typ` header.
+   */
+  workloadAuthorizationGrant?: WagOptions<Env>;
 
   /**
    * Controls whether public clients (clients without a secret, like SPAs) can register via the
@@ -1905,6 +1949,12 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
   /** `private_key_jwt` verifier for CIMD clients, with its own JWKS cache; only constructed when CIMD is enabled. */
   private readonly clientAssertionVerifier: ClientAssertionVerifier | undefined;
 
+  /** Signing-key resolver for WAG registrations, with its own caches; only constructed when WAG is configured. */
+  private readonly wagKeyResolver: WagKeyResolver | undefined;
+
+  /** KV-backed best-effort `jti` replay store for WAGs; only constructed when WAG is configured. */
+  private readonly wagJtiStore: EmaJtiStore | undefined;
+
   /**
    * Creates a new OAuth provider instance
    * @param options - Configuration options for the provider
@@ -2097,10 +2147,12 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     this.serverCapabilities = buildOAuthServerCapabilities({
       allowTokenExchangeGrant: !!this.options.allowTokenExchangeGrant,
       enterpriseManagedAuthorization: !!this.options.enterpriseManagedAuthorization,
+      workloadAuthorizationGrant: !!this.options.workloadAuthorizationGrant,
       allowPrivateUseRedirectUris: this.options.allowPrivateUseRedirectUris === true,
     });
     validateAuthorizationServerScopes(this.options.scopesSupported);
     this.validateEmaOptions(this.options.enterpriseManagedAuthorization);
+    this.validateWagOptions(this.options.workloadAuthorizationGrant);
 
     if (this.options.enterpriseManagedAuthorization) {
       this.jwksProvider = createDefaultJwksProvider({
@@ -2110,6 +2162,12 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     }
     if (this.options.clientIdMetadataDocumentEnabled) {
       this.clientAssertionVerifier = createClientAssertionVerifier();
+    }
+    if (this.options.workloadAuthorizationGrant) {
+      this.wagKeyResolver = createWagKeyResolver({
+        cacheTtlSeconds: this.options.workloadAuthorizationGrant.jwksCacheTtlSeconds,
+      });
+      this.wagJtiStore = createKvJtiStore(WAG_JTI_KV_PREFIX);
     }
   }
 
@@ -2424,6 +2482,39 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
   }
 
   /**
+   * Validates Workload Authorization Grant configuration at construction time. As for EMA,
+   * presence of the option enables the grant; runtime concerns (key reachability, registration
+   * shape) are checked when grants arrive.
+   */
+  private validateWagOptions(options: WagOptions<Env> | undefined): void {
+    if (!options) {
+      return;
+    }
+    if (typeof options.trustedIssuers !== 'function') {
+      throw new TypeError(
+        'workloadAuthorizationGrant.trustedIssuers must be a resolver function: (input) => WagRegistration[] | null'
+      );
+    }
+    if (typeof options.mapClaims !== 'function') {
+      throw new TypeError('workloadAuthorizationGrant.mapClaims must be a function');
+    }
+    if (options.jwksCacheTtlSeconds !== undefined && options.jwksCacheTtlSeconds <= 0) {
+      throw new TypeError('workloadAuthorizationGrant.jwksCacheTtlSeconds must be greater than 0');
+    }
+    if (options.clockSkewSeconds !== undefined && options.clockSkewSeconds < 0) {
+      throw new TypeError('workloadAuthorizationGrant.clockSkewSeconds must be non-negative');
+    }
+    if (options.maxAssertionLifetimeSeconds !== undefined && options.maxAssertionLifetimeSeconds <= 0) {
+      throw new TypeError('workloadAuthorizationGrant.maxAssertionLifetimeSeconds must be greater than 0');
+    }
+    if (options.accessTokenTTL !== undefined && !isValidAccessTokenTTL(options.accessTokenTTL)) {
+      throw new TypeError(
+        `workloadAuthorizationGrant.accessTokenTTL must be an integer of at least ${KV_MIN_EXPIRATION_TTL_SECONDS} seconds (Cloudflare KV's minimum expiration window).`
+      );
+    }
+  }
+
+  /**
    * Main fetch handler for the Worker
    * Routes requests to the appropriate handler based on the URL
    * @param request - The HTTP request
@@ -2516,6 +2607,10 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       // If parsing failed, return the error response
       if (parsed instanceof Response) {
         return withCorsHeaders(parsed, request);
+      }
+
+      if (parsed.clientInfo === null) {
+        return withCorsHeaders(await this.handleClientlessTokenRequest(parsed.body, env, url, request), request);
       }
 
       let response: Response;
@@ -2796,6 +2891,13 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
         clientAuthMethod: string;
         isRevocationRequest: boolean;
       }
+    | {
+        /** A Workload Authorization Grant that presented no client (draft §5). */
+        body: any;
+        clientInfo: null;
+        clientAuthMethod: 'none';
+        isRevocationRequest: false;
+      }
     | Response
   > {
     // Only accept POST requests
@@ -2936,6 +3038,15 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     } else {
       clientId = body.client_id;
       clientSecret = body.client_secret || '';
+    }
+
+    // A Workload Authorization Grant names no client and needs none (draft §5: "this specification
+    // attaches no meaning to client_id"), so a WAG request that presents no client at all skips
+    // client identification. One that does present a client is authenticated as usual below.
+    if (!clientId && !basicAuthenticationAttempted && !clientAssertionAttempted && !sent('client_secret')) {
+      if (this.isClientlessWorkloadGrant(body)) {
+        return { body, clientInfo: null, clientAuthMethod: 'none', isRevocationRequest: false };
+      }
     }
 
     if (!clientId) {
@@ -3177,9 +3288,10 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
 
     const responseTypesSupported = this.serverCapabilities.responseTypes;
     const grantTypesSupported = this.serverCapabilities.grantTypes;
-    const authorizationGrantProfilesSupported = this.options.enterpriseManagedAuthorization
-      ? [EMA_ID_JAG_GRANT_PROFILE]
-      : [];
+    const authorizationGrantProfilesSupported = [
+      ...(this.options.enterpriseManagedAuthorization ? [EMA_ID_JAG_GRANT_PROFILE] : []),
+      ...(this.options.workloadAuthorizationGrant ? [WAG_GRANT_PROFILE] : []),
+    ];
 
     const cimdSupported = !!this.options.clientIdMetadataDocumentEnabled && this.hasGlobalFetchStrictlyPublic();
     const metadata = {
@@ -3198,7 +3310,7 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       response_types_supported: responseTypesSupported,
       response_modes_supported: ['query'],
       grant_types_supported: grantTypesSupported,
-      // MCP Enterprise-Managed Authorization grant profile (only when EMA is configured).
+      // ID-JAG (EMA) and WAG grant profiles, each only when configured (ID-JAG §7.2, WAG draft §8).
       ...(authorizationGrantProfilesSupported.length > 0
         ? { authorization_grant_profiles_supported: authorizationGrantProfilesSupported }
         : {}),
@@ -3293,7 +3405,8 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
         grantType === GrantType.AUTHORIZATION_CODE ||
         grantType === GrantType.REFRESH_TOKEN ||
         (grantType === GrantType.TOKEN_EXCHANGE && !!this.options.allowTokenExchangeGrant) ||
-        (grantType === GrantType.JWT_BEARER && !!this.options.enterpriseManagedAuthorization);
+        (grantType === GrantType.JWT_BEARER &&
+          (!!this.options.enterpriseManagedAuthorization || !!this.options.workloadAuthorizationGrant));
 
       if (!supportedGrant) {
         return this.createErrorResponse(
@@ -3306,7 +3419,7 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       // RFC 7591 §2 and RFC 6749 §10.6: a client may use only the grant types it registered.
       // refresh_token is implied by authorization_code, because this server issues a refresh
       // token with every authorization-code grant and RFC 7591 clients commonly register only
-      // the latter. jwt-bearer stays gated by the enterprise-managed-authorization configuration.
+      // the latter. jwt-bearer stays gated by the EMA and WAG configuration.
       if (grantType !== GrantType.JWT_BEARER && Array.isArray(clientInfo.grantTypes)) {
         const registered = clientInfo.grantTypes;
         const permitted =
@@ -3339,6 +3452,9 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       } else if (grantType === GrantType.TOKEN_EXCHANGE && this.options.allowTokenExchangeGrant) {
         return await this.handleTokenExchangeGrant(body, clientInfo, env);
       } else if (grantType === GrantType.JWT_BEARER) {
+        if (this.routesToWorkloadGrant(body.assertion)) {
+          return await this.handleWagGrant(body, env, requestUrl, request);
+        }
         return await this.handleJwtBearerGrant(body, clientInfo, clientAuthMethod, env, requestUrl, request);
       }
 
@@ -4792,6 +4908,259 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       scope: tokenScopes.join(' '),
       resource: args.resource,
     };
+  }
+
+  /**
+   * Whether a token request that presented no client is a Workload Authorization Grant.
+   * An ID-JAG still needs its client, so a client-less one keeps getting "Client ID is required".
+   */
+  private isClientlessWorkloadGrant(body: any): boolean {
+    return (
+      !!this.options.workloadAuthorizationGrant &&
+      body.grant_type === GrantType.JWT_BEARER &&
+      peekAssertionJwtType(body.assertion, EMA_MAX_JWT_BYTES) !== EMA_ID_JAG_JWT_TYPE
+    );
+  }
+
+  /**
+   * Chooses the pipeline for a jwt-bearer grant from a client. ID-JAG and WAG share the grant
+   * type, so the assertion's unverified `typ` picks one; each pipeline then enforces its own
+   * `typ` and signature, and a WAG issuer must not use `oauth-wag+jwt` for any other JWT (draft §5.1).
+   */
+  private routesToWorkloadGrant(assertion: unknown): boolean {
+    if (!this.options.workloadAuthorizationGrant) return false;
+    if (!this.options.enterpriseManagedAuthorization) return true;
+    return peekAssertionJwtType(assertion, EMA_MAX_JWT_BYTES) !== EMA_ID_JAG_JWT_TYPE;
+  }
+
+  /**
+   * Handles a Workload Authorization Grant that presented no client, with the same resource
+   * check and `OAuthError` handling `handleTokenRequest` gives every other grant.
+   */
+  private async handleClientlessTokenRequest(
+    body: any,
+    env: Env & ProviderEnv,
+    requestUrl: URL,
+    request: Request
+  ): Promise<Response> {
+    try {
+      this.validateTokenRequestResourceIndicator(body.resource);
+      return await this.handleWagGrant(body, env, requestUrl, request);
+    } catch (error) {
+      const response = this.createOAuthErrorResponse(error);
+      if (response) return response;
+      throw error;
+    }
+  }
+
+  /**
+   * Handles the Workload Authorization Grant (draft-carleton-workload-authz-grant).
+   *
+   * A thin shell around `runWagPipeline`, like `handleJwtBearerGrant` is for ID-JAG: run the
+   * pipeline and turn its typed failure into a standard OAuth response. The validation logic
+   * lives in pure functions in `src/wag/`.
+   */
+  private async handleWagGrant(
+    body: any,
+    env: Env & ProviderEnv,
+    requestUrl: URL,
+    request: Request
+  ): Promise<Response> {
+    const wagOptions = this.options.workloadAuthorizationGrant;
+    // Unreachable: requests reach this handler only when WAG is configured.
+    if (!wagOptions) {
+      throw new Error('Workload Authorization Grant handled without workloadAuthorizationGrant options');
+    }
+
+    const result = await this.runWagPipeline({ body, env, requestUrl, request, wagOptions });
+    if (!result.ok) {
+      const wire = wagErrorToWire(result.error);
+      return this.createErrorResponse(
+        wire.code,
+        { description: wire.message },
+        { category: 'workload-authorization-grant', reason: result.error.reason, detail: result.error }
+      );
+    }
+
+    // RFC 6749 §5.1 — responses containing tokens must not be cached.
+    return new Response(JSON.stringify(result.value), {
+      headers: { 'Content-Type': 'application/json', ...NO_CACHE_HEADERS },
+    });
+  }
+
+  /**
+   * Runs the WAG token-request pipeline (draft §6.1). Each step stops at the first failure:
+   *
+   *   parse → header → registrations for `iss` → match exactly one → typ → keys →
+   *   signature → claims → record jti → scope → mapper → TTL → mint (no refresh token).
+   */
+  private async runWagPipeline(args: {
+    body: any;
+    env: Env & ProviderEnv;
+    requestUrl: URL;
+    request: Request;
+    wagOptions: WagOptions<Env>;
+  }): Promise<Result<TokenResponse, WagValidationError>> {
+    const { body, env, requestUrl, request, wagOptions } = args;
+    const { wagKeyResolver, wagJtiStore } = this;
+    // Unreachable: both are constructed whenever WAG is configured.
+    if (!wagKeyResolver || !wagJtiStore) {
+      throw new Error('WAG pipeline invoked without configured adapters');
+    }
+    const resource = this.resolveNewTokenResource(body.resource);
+    const now = Math.floor(Date.now() / 1000);
+    const clockSkewSeconds = wagOptions.clockSkewSeconds ?? EMA_DEFAULT_CLOCK_SKEW_SECONDS;
+
+    const parsed = parseIdJag(body.assertion, EMA_MAX_JWT_BYTES);
+    if (!parsed.ok) return parsed;
+
+    const header = validateWagHeader(parsed.value.header);
+    if (!header.ok) return header;
+
+    // The unverified `iss` only chooses which registrations, and so which keys, to try.
+    const iss = parsed.value.rawClaims.iss;
+    if (typeof iss !== 'string' || iss.length === 0) return err({ reason: 'invalid_claim', claim: 'iss' });
+    let registrations: readonly WagRegistration[] | null;
+    try {
+      registrations = await wagOptions.trustedIssuers({ iss, env, request });
+    } catch (cause) {
+      return err({ reason: 'resolver_threw', iss, cause });
+    }
+    const registration = matchWagRegistration({
+      iss,
+      rawClaims: parsed.value.rawClaims,
+      registrations: Array.isArray(registrations) ? registrations : [],
+      alg: header.value.alg,
+    });
+    if (!registration.ok) return registration;
+    if (!acceptsWagJwtType(registration.value, header.value.typ)) {
+      return err({ reason: 'invalid_typ', got: header.value.typ });
+    }
+
+    const verified = await this.verifyWagSignature({
+      parsed: parsed.value,
+      header: header.value,
+      registration: registration.value,
+      keyResolver: wagKeyResolver,
+      now,
+    });
+    if (!verified.ok) return verified;
+
+    const validated = validateWagClaims({
+      rawClaims: parsed.value.rawClaims,
+      registration: registration.value,
+      // Draft §5.1: the issuer identifier MUST be accepted; the token endpoint URL MAY be.
+      expectedAudiences: [
+        this.getAuthorizationServerIssuer(requestUrl),
+        this.getFullEndpointUrl(this.options.tokenEndpoint, requestUrl),
+      ],
+      now,
+      clockSkewSeconds,
+      maxAssertionLifetimeSeconds: wagOptions.maxAssertionLifetimeSeconds ?? WAG_DEFAULT_MAX_ASSERTION_LIFETIME_SECONDS,
+    });
+    if (!validated.ok) return validated;
+    const { claims, assertionScopes } = validated.value;
+
+    const replay = await wagJtiStore.markUsed({
+      issuer: wagReplayScope(registration.value),
+      jti: claims.jti,
+      // The grant stays acceptable for the clock skew past `exp`, so its marker must too.
+      exp: claims.exp + clockSkewSeconds,
+      now: Math.floor(Date.now() / 1000),
+      env,
+    });
+    if (!replay.ok) return replay;
+
+    const requestedScope = parseEmaScopeParam(body.scope, assertionScopes);
+    if (!requestedScope.ok) return requestedScope;
+
+    const agent = await deriveWagAgent(claims, registration.value);
+    let mapperOutput: unknown;
+    try {
+      mapperOutput = await wagOptions.mapClaims({
+        agent,
+        registration: registration.value,
+        claims,
+        resource,
+        requestedScope: requestedScope.value,
+        request,
+        env,
+      });
+    } catch (error) {
+      // An OAuthError is the deployer choosing the response (`invalid_scope`, say);
+      // the token endpoint's handler turns it into one, reported under this grant's category.
+      if (error instanceof OAuthError) {
+        throw error.options.internal
+          ? error
+          : new OAuthError(error.code, {
+              ...error.options,
+              internal: { category: 'workload-authorization-grant', reason: 'mapper_oauth_error', detail: error },
+            });
+      }
+      return err({ reason: 'mapper_threw', cause: error });
+    }
+    const mapped = validateWagMapperResult(mapperOutput);
+    if (!mapped.ok) return mapped;
+
+    const issueNow = Math.floor(Date.now() / 1000);
+    const ttl = computeEmaAccessTokenTTL({
+      configuredDefaultSeconds: wagOptions.accessTokenTTL ?? WAG_DEFAULT_ACCESS_TOKEN_TTL_SECONDS,
+      // The claim check accepted `exp` within the clock skew; apply the same allowance here.
+      assertionExp: claims.exp + clockSkewSeconds,
+      mapperTtl: mapped.value.accessTokenTTL,
+      now: issueNow,
+      minTtlSeconds: KV_MIN_EXPIRATION_TTL_SECONDS,
+    });
+    if (!ttl.ok) return ttl;
+
+    return ok(
+      await this.issueEmaAccessToken({
+        clientId: WAG_CLIENT_ID,
+        userId: agent.userId,
+        mapperScope: mapped.value.scope,
+        mapperProps: mapped.value.props,
+        mapperMetadata: mapped.value.metadata ?? {
+          workloadAuthorizationGrant: { issuer: agent.issuer, tenant: agent.tenant, subject: agent.subject },
+        },
+        assertionScopes,
+        resource,
+        accessTokenTTLSeconds: ttl.value,
+        env,
+        now: issueNow,
+      })
+    );
+  }
+
+  /**
+   * Verifies a WAG's signature with its registration's keys, refreshing fetched keys once on an
+   * unknown `kid` to follow rotation. Keys given inline are used as they are.
+   */
+  private async verifyWagSignature(args: {
+    parsed: { signingInput: Uint8Array; signature: Uint8Array };
+    header: { alg: EmaSupportedAlg; kid?: string };
+    registration: WagRegistration;
+    keyResolver: WagKeyResolver;
+    now: number;
+  }): Promise<Result<void, WagValidationError>> {
+    const { alg, kid } = args.header;
+    const initial = await args.keyResolver.resolve(args.registration, { forceRefresh: false, now: args.now });
+    if (!initial.ok) return initial;
+
+    let jwk = selectJwk(initial.value, alg, kid);
+    if (!jwk.ok && kid && !args.registration.jwks) {
+      const refreshed = await args.keyResolver.resolve(args.registration, { forceRefresh: true, now: args.now });
+      if (!refreshed.ok) return refreshed;
+      jwk = selectJwk(refreshed.value, alg, kid);
+    }
+    if (!jwk.ok) return jwk;
+
+    const valid = await verifyIdJagSignature({
+      alg,
+      jwk: jwk.value,
+      signingInput: args.parsed.signingInput,
+      signature: args.parsed.signature,
+    });
+    return valid ? ok(undefined) : err({ reason: 'signature_failed' });
   }
 
   /**
@@ -7355,7 +7724,13 @@ class OAuthHelpersImpl<Env = Cloudflare.Env> implements OAuthHelpers {
       throw new Error('Invalid or expired subject token');
     }
 
-    const clientInfo = await this.lookupClient(tokenSummary.grant.clientId);
+    // A Workload Authorization Grant token records a reserved client ID that is never a stored
+    // client. This helper exchanges a token for the client it was issued to, so that ID stands in.
+    const clientId = tokenSummary.grant.clientId;
+    const clientInfo =
+      clientId === WAG_CLIENT_ID
+        ? { clientId, redirectUris: [], tokenEndpointAuthMethod: 'none' }
+        : await this.lookupClient(clientId);
     if (!clientInfo) {
       throw new Error('Client not found');
     }
@@ -7420,8 +7795,14 @@ class OAuthHelpersImpl<Env = Cloudflare.Env> implements OAuthHelpers {
             shouldPurge = true;
           }
 
-          // Orphan check: skip CIMD clients (URL-based client IDs not stored in KV)
-          if (!shouldPurge && purgeOrphanedGrants && !isClientIdMetadataDocumentUrl(grantData.clientId)) {
+          // Orphan check: skip CIMD clients (URL-based client IDs not stored in KV) and Workload
+          // Authorization Grants, whose reserved client ID is never a stored client.
+          if (
+            !shouldPurge &&
+            purgeOrphanedGrants &&
+            !isClientIdMetadataDocumentUrl(grantData.clientId) &&
+            grantData.clientId !== WAG_CLIENT_ID
+          ) {
             if (knownMissingClients.has(grantData.clientId)) {
               shouldPurge = true;
             } else if (!knownGoodClients.has(grantData.clientId)) {
