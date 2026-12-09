@@ -14,11 +14,12 @@
  *
  * A transaction handle is 256 random bits. KV stores the record under the handle's SHA-256, encrypted
  * with a key derived from the handle, so KV alone reveals neither the request nor deployer data such as
- * a PKCE verifier. Each transaction has its own binding cookie, named after its hash and holding the
- * full hash, so several authorizations can be in flight in one browser (two tabs) without replacing each
- * other. Single use is `get` then `delete`, which KV cannot make atomic: two concurrent requests from the
- * same browser with the same handle could both pass; the cookie binding confines that to the browser
- * that started the transaction.
+ * a PKCE verifier. Each transaction has its own binding cookie, named after the handle's hash and
+ * holding an independent 256-bit random secret whose SHA-256 is sealed inside the KV record, so several
+ * authorizations can be in flight in one browser (two tabs) without replacing each other and knowing
+ * the handle alone is never enough to compute the cookie value. Single use is `get` then `delete`,
+ * which KV cannot make atomic: two concurrent requests from the same browser with the same handle
+ * could both pass; the cookie binding confines that to the browser that started the transaction.
  */
 import { AuthorizationError, authorizationErrorRedirect, isValidOAuthScopeToken } from './oauth-capabilities';
 import type { AuthRequest, ClientInfo } from './oauth-provider';
@@ -112,10 +113,14 @@ const MIN_SECRET_LENGTH = 32;
 // Browsers cap a cookie near 4 KB; older approvals are dropped to stay under it.
 const MAX_APPROVALS_COOKIE_BYTES = 3800;
 
+const TRANSACTION_COOKIE_VALUE = /^[0-9a-f]{64}$/;
+const APPROVALS_COOKIE_VALUE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
 type TransactionKind = 'consent' | 'upstream';
 interface TransactionRecord {
   kind: TransactionKind;
   request: AuthRequest;
+  bindingHash: string;
   data?: unknown;
 }
 /** A transaction whose binding and record checked out; `consume()` makes it single-use. */
@@ -191,9 +196,9 @@ export async function beginConsent(
   cookies: ConsentCookies,
   request: AuthRequest
 ): Promise<ConsentTransaction> {
-  const { handle, hash } = await createTransaction(kv, { kind: 'consent', request });
+  const { handle, hash, binding } = await createTransaction(kv, { kind: 'consent', request });
   const headers = new Headers({
-    'Set-Cookie': bindingCookie(transactionCookieName(cookies.consent, hash), hash, TRANSACTION_TTL_SECONDS),
+    'Set-Cookie': bindingCookie(transactionCookieName(cookies.consent, hash), binding, TRANSACTION_TTL_SECONDS),
     'Cache-Control': 'no-store',
     // Clickjacking protection for the consent page (MUST).
     'Content-Security-Policy': "frame-ancestors 'none'",
@@ -290,11 +295,11 @@ export async function beginUpstream(
   request: AuthRequest,
   options: { data?: unknown; headers?: Headers } = {}
 ): Promise<UpstreamTransaction> {
-  const { handle, hash } = await createTransaction(kv, { kind: 'upstream', request, data: options.data });
+  const { handle, hash, binding } = await createTransaction(kv, { kind: 'upstream', request, data: options.data });
   const headers = options.headers ?? new Headers();
   headers.append(
     'Set-Cookie',
-    bindingCookie(transactionCookieName(cookies.upstream, hash), hash, TRANSACTION_TTL_SECONDS)
+    bindingCookie(transactionCookieName(cookies.upstream, hash), binding, TRANSACTION_TTL_SECONDS)
   );
   headers.set('Cache-Control', 'no-store');
   return { state: handle, headers };
@@ -319,20 +324,23 @@ export async function finishUpstream<Data = unknown>(
 
 async function createTransaction(
   kv: KVNamespace,
-  record: TransactionRecord
-): Promise<{ handle: string; hash: string }> {
+  record: Omit<TransactionRecord, 'bindingHash'>
+): Promise<{ handle: string; hash: string; binding: string }> {
   const handle = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const hash = await sha256Hex(handle);
+  const binding = toHex(crypto.getRandomValues(new Uint8Array(32)));
+  const bindingHash = await sha256Hex(binding);
   const iv = crypto.getRandomValues(new Uint8Array(12));
+  const storedRecord: TransactionRecord = { ...record, bindingHash };
   const sealed = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
     await transactionKey(handle),
-    new TextEncoder().encode(JSON.stringify(record))
+    new TextEncoder().encode(JSON.stringify(storedRecord))
   );
   await kv.put(`transaction:${hash}`, `${base64url(iv)}.${base64url(new Uint8Array(sealed))}`, {
     expirationTtl: TRANSACTION_TTL_SECONDS,
   });
-  return { handle, hash };
+  return { handle, hash, binding };
 }
 
 async function openTransaction(
@@ -347,15 +355,10 @@ async function openTransaction(
   }
   const hash = await sha256Hex(handle);
   const cookieName = transactionCookieName(cookieBase, hash);
-  const bound = readCookie(request, cookieName);
+  const bound = readCookie(request, cookieName, TRANSACTION_COOKIE_VALUE);
   if (!bound) {
     throw new AuthorizationError('invalid_request', {
       description: 'This authorization was not started in this browser; start again',
-    });
-  }
-  if (!timingSafeEqual(hash, bound)) {
-    throw new AuthorizationError('invalid_request', {
-      description: 'This authorization belongs to a different browser session; start again',
     });
   }
   const key = `transaction:${hash}`;
@@ -376,7 +379,13 @@ async function openTransaction(
   } catch {
     throw expired;
   }
-  if (record.kind !== kind) throw expired;
+  if (record.kind !== kind || typeof record.bindingHash !== 'string') throw expired;
+  const boundHash = await sha256Hex(bound);
+  if (!timingSafeEqual(record.bindingHash, boundHash)) {
+    throw new AuthorizationError('invalid_request', {
+      description: 'This authorization belongs to a different browser session; start again',
+    });
+  }
   return { record, cookieName, consume: () => kv.delete(key) };
 }
 
@@ -415,7 +424,7 @@ async function rememberApproval(
 }
 
 async function readApprovals(cookies: ConsentCookies, request: Request, secret: string): Promise<Approval[]> {
-  const value = readCookie(request, cookies.approvals);
+  const value = readCookie(request, cookies.approvals, APPROVALS_COOKIE_VALUE);
   if (!value) return [];
   const [payload, signature] = value.split('.');
   if (!payload || !signature) return [];
@@ -474,20 +483,45 @@ function clearCookie(name: string): string {
   return `${name}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
-function readCookie(request: Request, name: string): string | undefined {
+function trimLeadingAsciiOws(value: string): string {
+  let start = 0;
+  while (start < value.length && (value.charCodeAt(start) === 0x20 || value.charCodeAt(start) === 0x09)) {
+    start++;
+  }
+  return start === 0 ? value : value.slice(start);
+}
+
+function trimTrailingAsciiOws(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value.charCodeAt(end - 1) === 0x20 || value.charCodeAt(end - 1) === 0x09)) {
+    end--;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function readCookie(request: Request, name: string, valid: RegExp): string | undefined {
   const header = request.headers.get('Cookie');
   if (!header) return undefined;
+  let found: string | undefined;
   for (const part of header.split(';')) {
     const separator = part.indexOf('=');
     if (separator === -1) continue;
-    if (part.slice(0, separator).trim() === name) return part.slice(separator + 1).trim();
+    if (trimLeadingAsciiOws(part.slice(0, separator)) !== name) continue;
+    if (found !== undefined) return undefined;
+    const value = trimTrailingAsciiOws(part.slice(separator + 1));
+    if (!valid.test(value)) return undefined;
+    found = value;
   }
-  return undefined;
+  return found;
+}
+
+function toHex(bytes: Uint8Array): string {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  return toHex(new Uint8Array(digest));
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
