@@ -1,0 +1,43 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "wag-auth-server",
+  "main": "index.ts",
+  "compatibility_date": "2026-07-29",
+  // Client ID Metadata Documents fetch client-supplied URLs; this blocks private addresses.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "routes": [{ "pattern": "auth.example.com", "custom_domain": true }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "<your KV namespace id>" }],
+  "vars": {
+    "AUTH_ISSUER": "https://auth.example.com",
+    "RESOURCES": "https://mcp.example.com/mcp https://bridge.example.com/mcp",
+
+    // People: a self-hosted Access application on auth.example.com/authorize only.
+    "ACCESS_TEAM_DOMAIN": "https://<your-team>.cloudflareaccess.com",
+    "ACCESS_AUD": "<your Access application's AUD tag>",
+
+    // Agents on Cloudflare Workers: your account ID, and each agent Worker's exact subject.
+    "CLOUDFLARE_ACCOUNT_ID": "<your account ID>",
+    "CLOUDFLARE_WORKER_SUBJECTS": "worker:<the agent Worker's ID>",
+
+    // Agents from Claude Managed Agents (customer issuer URLs) and Claude Tag (your organization ID).
+    "MANAGED_AGENTS_ISSUERS": "",
+    "MANAGED_AGENTS_WORKSPACE": "",
+    "CLAUDE_TAG_ORG_ID": "",
+
+    // Agents allowed mcp:write, such as the agent Worker. Each is named by issuer and subject: a
+    // subject is only unique within its issuer. BLOCKED_AGENTS, in the same form, refuses agents outright.
+    "WRITER_AGENTS": [
+      {
+        "issuer": "https://oidc.cloudflare.com/accounts/<your account ID>",
+        "subject": "worker:<the agent Worker's ID>",
+      },
+    ],
+    "BLOCKED_AGENTS": [],
+  },
+  // Optional: live policy overrides, set through the PolicyAdmin entrypoint.
+  "durable_objects": { "bindings": [{ "name": "POLICY", "class_name": "AgentPolicy" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AgentPolicy"] }],
+  // Builds against this repository's source. Delete this in your own project.
+  "alias": { "@cloudflare/workers-oauth-provider": "../../../src/oauth-provider.ts" },
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "wag-agent",
+  "main": "index.ts",
+  "compatibility_date": "2026-07-29",
+  "workers_dev": false,
+  "routes": [{ "pattern": "agent.example.com", "custom_domain": true }],
+  "ai": { "binding": "AI" },
+  // The Worker's own identity, which Cloudflare signs. Its audience is the agent's platform, which
+  // checks it and signs the agent's grants. Needs Wrangler 4.169.0 or later, and an account with the
+  // binding enabled.
+  "oidc_tokens": [{ "binding": "IDENTITY", "audience": "https://platform.example.com" }],
+  "vars": {
+    "MCP_URL": "https://mcp.example.com/mcp",
+    "MODEL": "@cf/zai-org/glm-4.7-flash",
+    // The agent's platform (demo-platform), the name it knows this agent by, and the authorization
+    // server the agent's grants are for.
+    "PLATFORM_URL": "https://platform.example.com",
+    "AGENT_NAME": "release-bot",
+    "GRANT_AUDIENCE": "https://auth.example.com",
+    // People give the agent tasks through a self-hosted Access application on agent.example.com.
+    "ACCESS_TEAM_DOMAIN": "https://<your-team>.cloudflareaccess.com",
+    "ACCESS_AUD": "<your Access application's AUD tag>",
+  },
+}

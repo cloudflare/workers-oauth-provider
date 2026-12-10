@@ -136,6 +136,73 @@ The grant requires client authentication by default. Set `allowPublicClients: tr
 
 The default replay marker uses KV and is best effort across Cloudflare locations because KV is eventually consistent. Signature checks, short assertion lifetime, audience, resource, and client binding limit the replay window. The package does not currently expose a custom replay store, so do not describe ID-JAG redemption as globally single-use.
 
+## Workload Authorization Grant
+
+**Experimental.** [draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/draft-carleton-workload-authz-grant/) is an early individual Internet-Draft, so the `workloadAuthorizationGrant` option and its exported types (`WagOptions`, `WagRegistration`, `WagValidationError`, …) are exempt from 1.x semver: they may change in a minor release, with the change documented in the changelog.
+
+A Workload Authorization Grant (WAG) lets an agent get a token as itself, with no client registration and no person involved. The agent's platform signs a short-lived JWT naming one agent (`typ: oauth-wag+jwt`), and the agent sends it with the JWT bearer grant. Claude Managed Agents and Claude Tag send these. The server trusts the platform once; every agent the platform runs is then accepted on first use, subject to your policy.
+
+```ts
+new OAuthProvider({
+  // Other options...
+  resourceMetadata: { resource: 'https://mcp.example.com/mcp' },
+  workloadAuthorizationGrant: {
+    // The registrations for this issuer: usually none or one. A grant must match exactly one.
+    trustedIssuers: async ({ iss, env }) => [
+      // Claude Managed Agents: one issuer per customer. Keys come from its discovery document.
+      ...(env.MANAGED_AGENTS_ISSUERS.split(' ').includes(iss) ? [{ issuer: iss }] : []),
+      // Claude Tag: one issuer for every organization, so the tenant claim must match too.
+      ...(iss === 'https://identity.anthropic.com/agents'
+        ? [{ issuer: iss, tenant: { claim: 'tenant', value: env.CLAUDE_TAG_ORG_ID } }]
+        : []),
+    ],
+    // What this agent may do: what you allow it, whatever it asks for. Return null to refuse.
+    mapClaims: async ({ agent, claims, requestedScope }) => {
+      const allowed = ['mcp:read']; // Your policy for this agent, by agent.issuer and agent.subject.
+      return {
+        scope: requestedScope.length > 0 ? requestedScope.filter((scope) => allowed.includes(scope)) : allowed,
+        props: { agent: agent.subject, name: claims.nickname },
+      };
+    },
+  },
+});
+```
+
+A registration's keys come from `jwks` (a JWK Set given directly), `jwksUri`, or, when neither is set, the `jwks_uri` of `<issuer>/.well-known/openid-configuration`, whose `issuer` must match exactly; discovery documents are fetched without following redirects. Keys are never taken from the grant. Registrations accept `ES256` unless `algorithms` says otherwise.
+
+The provider checks the `typ` (as a media type: case-insensitive, `application/` prefix optional), the signature, that the grant matches exactly one registration (an exact `iss`, plus the `tenant` claim when the registration names one), the audience (this server's issuer or its token endpoint URL, as a string or one-element array), `exp`, `iat` and `nbf` with clock skew, a maximum lifetime (600 seconds by default, Claude Tag's), the resource, and the replay identifier. `cnf` and `authorization_details` fail closed. More than one matching registration fails closed too, as the draft requires.
+
+**Other token types.** A registration's `typ` lists the JWT `typ` values its grants may carry, compared as media types; it defaults to `['oauth-wag+jwt']`. Some issuers sign one kind of identity token for every audience and mark it otherwise, such as the Workers `oidc_tokens` binding, and, by Anthropic's sample code, Claude Tag. List what they send. The `typ` check stops another kind of JWT from the same issuer being used as a grant; without it, that rests on the audience check alone.
+
+**Agents on Cloudflare Workers.** A Worker with an `oidc_tokens` binding whose audience is this server's issuer, on an account where the binding is enabled, gets tokens it can present here as grants, so a Workers agent needs no stored credential. Each account has its own issuer, and a token's subject is `worker:<id>`:
+
+```ts
+trustedIssuers: async ({ iss, env }) =>
+  iss === `https://oidc.cloudflare.com/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`
+    ? // Cloudflare's discovery document lists both algorithms, and registrations accept only ES256 by default.
+      [{ issuer: iss, typ: ['JWT'], algorithms: ['ES256', 'RS256'] }]
+    : [],
+mapClaims: async ({ agent, requestedScope, env }) =>
+  // Any Worker in the account can get a token for this audience: name each one you trust, exactly.
+  env.TRUSTED_WORKERS.split(' ').includes(agent.subject)
+    ? { scope: requestedScope.filter((scope) => scope === 'mcp:read'), props: { worker: agent.subject } }
+    : null,
+```
+
+Match subjects exactly: a Preview's subject is `worker:<id>:preview:<id>`, so a prefix match would admit every Preview.
+
+These are identity tokens (`typ: JWT`), not Workload Authorization Grants, which is why the registration lists the `typ`; a server that follows the draft to the letter refuses them, and each Worker is one identity. To issue real grants from the same identity, put a Workload Identity Provider in front of it. [`examples/workload-agents`](../examples/workload-agents) has both: a Workers AI agent whose platform checks the Worker's Cloudflare token and signs a grant (`typ: oauth-wag+jwt`) naming the agent, and the direct path above.
+
+**Shared issuers.** When one issuer signs for many organizations, as Claude Tag's does, a registration without `tenant` accepts every one of them. Always name the claim that identifies yours.
+
+**What `mapClaims` gets.** `agent` is the identity to authorize: `issuer`, the matched `tenant`, `subject`, and `userId`. `claims` has every validated claim, including platform-specific ones such as Claude Managed Agents' `workspace` and `agent_id` or Claude Tag's `slack_channel_id`. Authorize on `agent`, never on `claims.nickname`, which is for display only. `requestedScope` is the `scope` parameter cut down to the grant's `scope` claim, if any; it may be empty. A grant with no `scope` claim puts no ceiling on it, so return the scopes you allow this agent rather than whatever it asked for. Throw an `OAuthError` to send a specific error, such as `invalid_scope`; returning `null` or throwing anything else sends `invalid_grant`. When `trustedIssuers` or `mapClaims` throws, `onError` gets the reason `resolver_threw` or `mapper_threw` with what was thrown as `cause`, so an outage of your own doesn't look like an untrusted issuer.
+
+**What the token carries.** Tokens last 300 seconds unless `accessTokenTTL` (on the option or the mapper's result) says otherwise, and come with no refresh token: the platform signs a new grant instead. `ctx.auth.userId` is derived from the agent's issuer, tenant and subject (`wag-…`), so it is stable per agent. `ctx.auth.clientId` is the reserved value `urn:ietf:params:oauth:grant-profile:wag`: the draft gives a client no meaning, so even a request that authenticates a client records this, and no client can refresh, exchange or revoke the token through the token endpoint. A resource server can still narrow one with `OAuthHelpers.exchangeToken()`; the new token keeps the agent's user ID and the reserved client ID.
+
+**Clients.** A WAG request may present no client at all. If it presents one, the client is authenticated as usual and a failure is refused. ID-JAG and WAG share the JWT bearer grant type; with both options set, assertions are routed by their `typ`, and an ID-JAG still needs its client.
+
+The replay marker is the same best-effort KV marker ID-JAG uses, under its own `wag-jti:` prefix and scoped to the matched registration.
+
 ## Client registration policy
 
 `clientRegistrationCallback` runs before a DCR client is stored. Return nothing to allow registration, or return an object to reject it:
