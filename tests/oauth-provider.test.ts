@@ -16654,4 +16654,95 @@ describe('user IDs cannot contain ":"', () => {
     const firstPage = await oauth.listUserGrants('a', { limit: 1 });
     expect(firstPage.items.map((grant) => grant.userId)).toEqual(['a']);
   });
+
+  it('rejects repeated OAuth authorization parameters per RFC 6749 §3.1 and ignores empty duplicates', async () => {
+    const oauth = await helpers();
+    const client = await oauth.createClient({
+      redirectUris: ['https://client.example/cb'],
+      tokenEndpointAuthMethod: 'none',
+    });
+
+    const baseParams: Record<string, string> = {
+      response_type: 'code',
+      client_id: client.clientId,
+      redirect_uri: 'https://client.example/cb',
+      scope: 'read',
+      state: 'state-1',
+      code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      code_challenge_method: 'S256',
+    };
+
+    const buildUrl = (mutate: (params: URLSearchParams) => void): string => {
+      const url = new URL('https://example.com/authorize');
+      for (const [k, v] of Object.entries(baseParams)) {
+        url.searchParams.set(k, v);
+      }
+      mutate(url.searchParams);
+      return url.href;
+    };
+
+    // Repeated client_id, redirect_uri, or state must be refused locally without redirecting.
+    for (const param of ['client_id', 'redirect_uri', 'state'] as const) {
+      await expect(
+        oauth.parseAuthRequest(new Request(buildUrl((p) => p.append(param, `${baseParams[param]}-duplicate`))))
+      ).rejects.toMatchObject({
+        name: 'AuthorizationError',
+        code: 'invalid_request',
+        description: `Request parameter "${param}" must not be repeated`,
+        redirectTo: undefined,
+      });
+    }
+
+    // Repeated response_type, scope, code_challenge, or code_challenge_method with a validated
+    // callback must redirect with invalid_request.
+    for (const param of ['response_type', 'scope', 'code_challenge', 'code_challenge_method'] as const) {
+      let caught: any;
+      try {
+        await oauth.parseAuthRequest(new Request(buildUrl((p) => p.append(param, `${baseParams[param]}-duplicate`))));
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toMatchObject({
+        name: 'AuthorizationError',
+        code: 'invalid_request',
+        description: `Request parameter "${param}" must not be repeated`,
+      });
+      expect(caught.redirectTo).toBeDefined();
+      const redirect = new URL(caught.redirectTo);
+      expect(redirect.origin + redirect.pathname).toBe('https://client.example/cb');
+      expect(redirect.searchParams.get('error')).toBe('invalid_request');
+      expect(redirect.searchParams.get('state')).toBe('state-1');
+    }
+
+    // Untrusted callback must still refuse locally without redirecting even when scope is repeated.
+    await expect(
+      oauth.parseAuthRequest(
+        new Request(
+          buildUrl((p) => {
+            p.set('redirect_uri', 'https://evil.example/cb');
+            p.append('scope', 'write');
+          })
+        )
+      )
+    ).rejects.toMatchObject({
+      name: 'AuthorizationError',
+      code: 'invalid_request',
+      redirectTo: undefined,
+    });
+
+    // Empty occurrences (before or after a real value) are treated as omitted per RFC 6749 §3.1.
+    const parsedAfter = await oauth.parseAuthRequest(new Request(buildUrl((p) => p.append('scope', ''))));
+    expect(parsedAfter.scope).toEqual(['read']);
+
+    const parsedBefore = await oauth.parseAuthRequest(
+      new Request(
+        buildUrl((p) => {
+          p.delete('scope');
+          p.append('scope', '');
+          p.append('scope', 'read');
+        })
+      )
+    );
+    expect(parsedBefore.scope).toEqual(['read']);
+  });
 });

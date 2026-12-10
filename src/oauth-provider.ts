@@ -6654,13 +6654,32 @@ class OAuthHelpersImpl<Env = Cloudflare.Env> implements OAuthHelpers {
         description: 'Authorization request was sent to an unconfigured endpoint',
       });
     }
-    const responseType = url.searchParams.get('response_type') || '';
-    const clientId = url.searchParams.get('client_id') || '';
-    const redirectUri = url.searchParams.get('redirect_uri') || '';
-    const scope = (url.searchParams.get('scope') || '').split(' ').filter(Boolean);
-    const state = url.searchParams.get('state') || '';
-    const codeChallenge = url.searchParams.get('code_challenge') || undefined;
-    const codeChallengeMethod = url.searchParams.get('code_challenge_method') || undefined;
+    // RFC 6749 Section 3.1: parameters sent without a value MUST be treated as omitted,
+    // and single-valued request parameters MUST NOT be included more than once
+    // (RFC 8707 Section 2.1 allows multiple `resource` parameters).
+    const readSingleParam = (name: string): { value: string | undefined; repeated: boolean } => {
+      const values = url.searchParams.getAll(name).filter((entry) => entry !== '');
+      return { value: values[0], repeated: values.length > 1 };
+    };
+
+    const clientIdParam = readSingleParam('client_id');
+    const redirectUriParam = readSingleParam('redirect_uri');
+    const stateParam = readSingleParam('state');
+    for (const [name, param] of [
+      ['client_id', clientIdParam],
+      ['redirect_uri', redirectUriParam],
+      ['state', stateParam],
+    ] as const) {
+      if (param.repeated) {
+        throw new AuthorizationError('invalid_request', {
+          description: `Request parameter "${name}" must not be repeated`,
+        });
+      }
+    }
+
+    const clientId = clientIdParam.value || '';
+    const redirectUri = redirectUriParam.value || '';
+    const state = stateParam.value || '';
     const issuer = this.provider.getAuthorizationServerIssuer(url);
     // RFC 8707 Section 2.1: Multiple resource parameters MAY be used
     const resourceParams = url.searchParams.getAll('resource');
@@ -6689,6 +6708,30 @@ class OAuthHelpersImpl<Env = Cloudflare.Env> implements OAuthHelpers {
     const withRedirect = (error: AuthorizationError): never => {
       throw withAuthorizationRedirect(error, redirectUri, state || undefined, issuer);
     };
+
+    const responseTypeParam = readSingleParam('response_type');
+    const scopeParam = readSingleParam('scope');
+    const codeChallengeParam = readSingleParam('code_challenge');
+    const codeChallengeMethodParam = readSingleParam('code_challenge_method');
+    for (const [name, param] of [
+      ['response_type', responseTypeParam],
+      ['scope', scopeParam],
+      ['code_challenge', codeChallengeParam],
+      ['code_challenge_method', codeChallengeMethodParam],
+    ] as const) {
+      if (param.repeated) {
+        withRedirect(
+          new AuthorizationError('invalid_request', {
+            description: `Request parameter "${name}" must not be repeated`,
+          })
+        );
+      }
+    }
+
+    const responseType = responseTypeParam.value || '';
+    const scope = (scopeParam.value || '').split(' ').filter(Boolean);
+    const codeChallenge = codeChallengeParam.value;
+    const codeChallengeMethod = codeChallengeMethodParam.value;
 
     // Resource, response type, and PKCE errors are redirectable only after the
     // exact client redirect URI above has been validated.
