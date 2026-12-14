@@ -6516,6 +6516,73 @@ describe('OAuthProvider', () => {
       expect(error.error_description).toBe('Refresh token has expired');
     });
 
+    it('should not recreate a grant revoked while tokenExchangeCallback runs', async () => {
+      // A logout or an admin revocation deletes the grant. KV has no compare-and-set, so a
+      // refresh that reads the grant, awaits a callback and then writes it back would put a
+      // grant the revocation just removed back in place, with a fresh refresh token.
+      let revokedGrantKey: string | undefined;
+      const providerWithRevokingCallback = new OAuthProvider({
+        apiRoute: ['/api/', 'https://example.com/v2/'],
+        apiHandler: TestApiHandler,
+        defaultHandler: testDefaultHandler,
+        authorizeEndpoint: '/authorize',
+        tokenEndpoint: '/oauth/token',
+        clientRegistrationEndpoint: '/oauth/register',
+        accessTokenTTL: 3600,
+        refreshTokenTTL: 7200,
+        tokenExchangeCallback: async (options) => {
+          if (options.grantType === 'refresh_token') {
+            revokedGrantKey = `grant:${options.userId}:${options.grantId}`;
+            await mockEnv.OAUTH_KV.delete(revokedGrantKey);
+          }
+          return {};
+        },
+      });
+
+      const authRequest = createMockRequest(
+        `https://example.com/authorize?response_type=code&client_id=${clientId}` +
+          `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+          `&scope=read%20write&state=xyz123`
+      );
+      const authResponse = await providerWithRevokingCallback.fetch(authRequest, mockEnv, mockCtx);
+      const code = new URL(authResponse.headers.get('Location')!).searchParams.get('code')!;
+
+      const params = new URLSearchParams();
+      params.append('grant_type', 'authorization_code');
+      params.append('code', code);
+      params.append('redirect_uri', redirectUri);
+      params.append('client_id', clientId);
+      params.append('client_secret', clientSecret);
+      const tokenRequest = createMockRequest(
+        'https://example.com/oauth/token',
+        'POST',
+        { 'Content-Type': 'application/x-www-form-urlencoded' },
+        params.toString()
+      );
+      const tokens = await (await providerWithRevokingCallback.fetch(tokenRequest, mockEnv, mockCtx)).json<any>();
+
+      const refreshParams = new URLSearchParams();
+      refreshParams.append('grant_type', 'refresh_token');
+      refreshParams.append('refresh_token', tokens.refresh_token);
+      refreshParams.append('client_id', clientId);
+      refreshParams.append('client_secret', clientSecret);
+      const refreshRequest = createMockRequest(
+        'https://example.com/oauth/token',
+        'POST',
+        { 'Content-Type': 'application/x-www-form-urlencoded' },
+        refreshParams.toString()
+      );
+
+      const refreshResponse = await providerWithRevokingCallback.fetch(refreshRequest, mockEnv, mockCtx);
+
+      expect(refreshResponse.status).toBe(400);
+      const error = await refreshResponse.json<any>();
+      expect(error.error).toBe('invalid_grant');
+      expect(error.error_description).toBe('Grant not found');
+      // The revocation must stick: no grant, and so no usable refresh token, is left behind.
+      expect(await mockEnv.OAUTH_KV.get(revokedGrantKey!)).toBeNull();
+    });
+
     it('should reject (not crash) when a callback sets accessTokenTTL below 60s on the authorization_code grant', async () => {
       const providerWithTinyTTL = new OAuthProvider({
         apiRoute: ['/api/', 'https://example.com/v2/'],
