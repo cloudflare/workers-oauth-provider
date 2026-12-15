@@ -18,8 +18,15 @@ interface Env {
   RESOURCE: string;
   /** The authorization server's issuer. */
   AUTH_ISSUER: string;
-  /** Optional: a log of every tool call and who made it, for an admin page to show. */
-  CALL_LOG?: DurableObjectNamespace<CallLog>;
+  /** The server's own records: every tool call and who made it, and the notes callers left. */
+  CALL_LOG: DurableObjectNamespace<CallLog>;
+}
+
+/** A note left with `write_note`. */
+export interface Note {
+  at: string;
+  by: string;
+  text: string;
 }
 
 /** One tool call, as this server saw it. */
@@ -34,11 +41,17 @@ export interface CallRecord {
   outcome: 'ok' | 'refused';
 }
 
-/** The server's own record of who called what, newest first. */
+/** The server's own records, newest first: who called what, and the notes callers left. */
 export class CallLog extends DurableObject {
   async record(entry: CallRecord): Promise<void> {
     const calls = (await this.ctx.storage.get<CallRecord[]>('calls')) ?? [];
     await this.ctx.storage.put('calls', [entry, ...calls].slice(0, 50));
+  }
+
+  /** Keep a note. Resolves once it is written, so `write_note` reports only what was stored. */
+  async addNote(note: Note): Promise<void> {
+    const notes = (await this.ctx.storage.get<Note[]>('notes')) ?? [];
+    await this.ctx.storage.put('notes', [note, ...notes].slice(0, 50));
   }
 
   async recent(limit = 20): Promise<CallRecord[]> {
@@ -49,11 +62,9 @@ export class CallLog extends DurableObject {
 /** An admin page's view of the log, reachable only over a Service Binding to this entrypoint. */
 export class CallLogReader extends WorkerEntrypoint<Env> {
   async recent(limit = 20): Promise<CallRecord[]> {
-    return this.env.CALL_LOG ? this.env.CALL_LOG.getByName('log').recent(limit) : [];
+    return this.env.CALL_LOG.getByName('log').recent(limit);
   }
 }
-
-const notes: string[] = [];
 
 export default new OAuthResourceServer<Env, AuthProps>({
   resourceMetadata: {
@@ -71,11 +82,13 @@ export default new OAuthResourceServer<Env, AuthProps>({
       if (request.method === 'GET') return Response.json({ principal: ctx.props.principal, scope: ctx.auth.scope });
 
       const { principal } = ctx.props;
+      const who = principal.type === 'agent' ? principal.subject : principal.email;
+      const log = env.CALL_LOG.getByName('log');
       const record = (tool: string, outcome: CallRecord['outcome']) =>
-        env.CALL_LOG?.getByName('log').record({
+        log.record({
           at: new Date().toISOString(),
           issuer: principal.type === 'agent' ? principal.issuer : null,
-          who: principal.type === 'agent' ? principal.subject : principal.email,
+          who,
           type: principal.type,
           name: principal.type === 'agent' ? principal.name : null,
           tool,
@@ -97,9 +110,10 @@ export default new OAuthResourceServer<Env, AuthProps>({
               properties: { text: { type: 'string', description: 'The note to store' } },
               required: ['text'],
             },
-            call: (args) => {
-              const text = String(args.text ?? '');
-              notes.push(text);
+            call: async (args) => {
+              const text = String(args.text ?? '').slice(0, 2000);
+              // In a Durable Object, not in this isolate's memory, which is gone at the next deploy.
+              await log.addNote({ at: new Date().toISOString(), by: who, text });
               return { stored: true, text, by: ctx.props.principal };
             },
           },
@@ -108,7 +122,7 @@ export default new OAuthResourceServer<Env, AuthProps>({
         beforeCall: (name, tool) => {
           const needed = tool.scopes ?? ['mcp:read'];
           const allowed = needed.every((s) => ctx.auth.scope.includes(s));
-          ctx.waitUntil(record(name, allowed ? 'ok' : 'refused') ?? Promise.resolve());
+          ctx.waitUntil(record(name, allowed ? 'ok' : 'refused'));
           return allowed ? undefined : insufficientScope(ctx.auth, needed);
         },
       });

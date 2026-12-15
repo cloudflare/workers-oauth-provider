@@ -8,7 +8,7 @@
   "vars": { "RESOURCE": "https://mcp.example.com/mcp", "AUTH_ISSUER": "https://auth.example.com" },
   // Tokens are validated by calling the auth-server Worker's validateToken() over this binding.
   "services": [{ "binding": "AUTH_SERVER", "service": "wag-auth-server" }],
-  // Optional: the server's own log of who called which tool, for an admin page to show.
+  // The server's own records: who called which tool, and the notes callers left.
   "durable_objects": { "bindings": [{ "name": "CALL_LOG", "class_name": "CallLog" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CallLog"] }],
   // Builds against this repository's source. Delete this in your own project.

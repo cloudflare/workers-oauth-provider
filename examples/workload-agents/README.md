@@ -68,7 +68,7 @@ OIDC tokens for this Worker:
   Subject: worker:<WORKER_ID>
 ```
 
-**The platform.** Give `demo-platform` a `SIGNING_KEY` secret (an ES256 private JWK), set `CLOUDFLARE_ACCOUNT_ID`, and enroll the Worker in `AGENTS` under that exact subject, with the agents it runs. Any Worker in the account can get a Cloudflare token for any audience it names, so the exact subject is what tells this Worker from the rest; never match by prefix, which would also admit its [Previews](https://developers.cloudflare.com/workers/previews/). A Worker may run several agents, each with its own name in its grants: list them in `AGENTS`, and name the extra ones in the agent's `MORE_AGENTS`.
+**The platform.** Give `demo-platform` a `SIGNING_KEY` secret (an ES256 private JWK; leave out `kid`, or change it whenever you change the key), set `CLOUDFLARE_ACCOUNT_ID`, and enroll the Worker in `AGENTS` under that exact subject, with the agents it runs. Any Worker in the account can get a Cloudflare token for any audience it names, so the exact subject is what tells this Worker from the rest; never match by prefix, which would also admit its [Previews](https://developers.cloudflare.com/workers/previews/). A Worker may run several agents, each with its own name in its grants: list them in `AGENTS`, and name the extra ones in the agent's `MORE_AGENTS`.
 
 **The authorization server.** Add the platform's issuer to `PLATFORM_ISSUERS` on `auth-server`: that one line is all the server is told about the platform, and every agent it names is then accepted on first use. An agent's subject is `<platform issuer>/agents/<name>`; put the issuer and subject in `WRITER_AGENTS` to let it write, or in `BLOCKED_AGENTS` to refuse it (a subject is only unique within its issuer, so the policy names agents by both).
 
@@ -93,7 +93,7 @@ cloudflared access curl https://agent.example.com/run -X POST -H 'Content-Type: 
 
 The reply has the agent's answer and every tool call it made. `MODEL` picks the Workers AI model, any with function calling.
 
-**People, through Access.** Add a self-hosted application for `auth.example.com` with the path `authorize`, and set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` on `auth-server`. Leave `/oauth/*` and `/.well-known/*` outside Access: clients and agents call them without an Access session. `/authorize` completes as soon as Access has signed the person in; add a consent step before using this beyond a demo (see [docs/consent-page.md](../../docs/consent-page.md)).
+**People, through Access.** Add a self-hosted application for `auth.example.com` with the path `authorize`, and set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` on `auth-server`. Leave `/oauth/*` and `/.well-known/*` outside Access: clients and agents call them without an Access session. Access says who the person is; `/authorize` then shows a consent page ([`consent.ts`](auth-server/consent.ts), after [docs/consent-page.md](../../docs/consent-page.md)) naming the client, where access will be sent and the scopes, and issues nothing until the person approves.
 
 **Claude Managed Agents** (private beta, [by request](https://claude.com/form/workload-authorization-grants)). Add each customer's issuer URL (`https://identity.anthropic.com/issuers/iss_…`) to `MANAGED_AGENTS_ISSUERS`, and optionally a workspace to `MANAGED_AGENTS_WORKSPACE`. Give the agent `https://mcp.example.com/mcp` with a workload authorization grant credential, as [Anthropic's guide](https://platform.claude.com/docs/en/managed-agents/accept-workload-authorization-grants) describes.
 

@@ -1,4 +1,4 @@
-import { signEs256Jwt, verifyJwt } from '../shared/jwt';
+import { signEs256Jwt, toBase64Url, verifyJwt } from '../shared/jwt';
 
 /**
  * What the platform signs, and for whom.
@@ -14,7 +14,13 @@ import { signEs256Jwt, verifyJwt } from '../shared/jwt';
 export interface PlatformEnv {
   /** This provider's issuer identifier: the https origin it is served at. */
   ISSUER: string;
-  /** Its ES256 private key, as a JWK. A secret: `wrangler secret put SIGNING_KEY`. */
+  /**
+   * Its ES256 private key, as a JWK. A secret: `wrangler secret put SIGNING_KEY`.
+   *
+   * Servers look a key up by its `kid` and keep the key they fetched for a while. Without a `kid`
+   * the key's own thumbprint is used, so a new key always has a new ID. If you set one, change it
+   * whenever you change the key, or servers go on checking new grants against the old key.
+   */
   SIGNING_KEY: string;
   /** The Cloudflare account whose Workers run this platform's agents. */
   CLOUDFLARE_ACCOUNT_ID?: string;
@@ -60,7 +66,7 @@ function signingKeys(env: PlatformEnv): Promise<SigningKeys> {
 async function importSigningKey(source: string): Promise<SigningKeys> {
   const jwk = JSON.parse(source) as JsonWebKey & { kid?: string };
   if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.d) throw new Error('SIGNING_KEY must be a P-256 private JWK');
-  const kid = jwk.kid ?? 'platform-1';
+  const kid = jwk.kid ?? (await thumbprint(jwk));
   const privateKey = await crypto.subtle.importKey(
     'jwk',
     { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, d: jwk.d },
@@ -69,6 +75,13 @@ async function importSigningKey(source: string): Promise<SigningKeys> {
     ['sign']
   );
   return { kid, privateKey, publicJwk: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, kid, alg: 'ES256', use: 'sig' } };
+}
+
+/** A P-256 key's RFC 7638 thumbprint: the same for the same key, different for any other. */
+async function thumbprint(jwk: JsonWebKey): Promise<string> {
+  // The required members only, in this order, with no whitespace (RFC 7638 §3.2).
+  const canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
+  return toBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))));
 }
 
 /** The key set authorization servers verify this platform's grants with. */

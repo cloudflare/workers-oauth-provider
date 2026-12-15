@@ -42,7 +42,10 @@ const platformKey = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve
   'sign',
   'verify',
 ])) as CryptoKeyPair;
-const PLATFORM_SIGNING_KEY = JSON.stringify(await crypto.subtle.exportKey('jwk', platformKey.privateKey));
+const PLATFORM_SIGNING_KEY = JSON.stringify({
+  ...(await crypto.subtle.exportKey('jwk', platformKey.privateKey)),
+  kid: 'platform-1',
+});
 const PLATFORM_JWKS = json({
   keys: [
     { ...(await crypto.subtle.exportKey('jwk', platformKey.publicKey)), kid: 'platform-1', alg: 'ES256', use: 'sig' },
@@ -236,8 +239,8 @@ function askAgent(task: string, headers: Record<string, string>, as?: string) {
   });
 }
 
-/** An MCP client's authorization code flow, through `/authorize`, with the given headers. */
-async function authorize(headers: Record<string, string>) {
+/** An MCP client's authorization code flow, as far as `/authorize` answers it, with the given headers. */
+async function authorize(headers: Record<string, string>, scope = 'mcp:read') {
   const client = (await (
     await auth.fetch(`${AUTH_ISSUER}/oauth/register`, {
       method: 'POST',
@@ -254,7 +257,7 @@ async function authorize(headers: Record<string, string>) {
     response_type: 'code',
     client_id: client.client_id,
     redirect_uri: REDIRECT_URI,
-    scope: 'mcp:read',
+    scope,
     state: 'xyz',
     code_challenge: challenge,
     code_challenge_method: 'S256',
@@ -263,6 +266,50 @@ async function authorize(headers: Record<string, string>) {
     url.searchParams.set(name, value);
   const response = await auth.fetch(url, { redirect: 'manual', headers });
   return { response, clientId: client.client_id, verifier };
+}
+
+/** The consent page `/authorize` showed: its form's handle, and the cookie that ties it to this browser. */
+async function consentPage(response: { text(): Promise<string>; headers: { getSetCookie(): string[] } }) {
+  const html = await response.text();
+  const cookies = response.headers.getSetCookie().map((cookie) => cookie.split(';')[0]);
+  return { html, handle: /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? '', cookie: cookies.join('; ') };
+}
+
+/** Answer the consent page, as the browser that was shown it or as someone else. */
+function answerConsent(
+  page: { handle: string; cookie: string },
+  headers: Record<string, string>,
+  answer: { decision: 'approve' | 'deny'; scope?: string[]; cookie?: boolean }
+) {
+  const form = new URLSearchParams({ handle: page.handle, decision: answer.decision });
+  for (const scope of answer.scope ?? ['mcp:read']) form.append('scope', scope);
+  return auth.fetch(`${AUTH_ISSUER}/authorize`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...(answer.cookie === false ? {} : { Cookie: page.cookie }),
+      ...headers,
+    },
+    body: form,
+  });
+}
+
+/** Trade an authorization code for tokens, as the client. */
+async function redeem(code: string, clientId: string, verifier: string) {
+  const response = await auth.fetch(`${AUTH_ISSUER}/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: REDIRECT_URI,
+      client_id: clientId,
+      code_verifier: verifier,
+      resource: MCP,
+    }),
+  });
+  return (await response.json()) as TokenResponse;
 }
 
 describe('an AI agent on Cloudflare Workers', () => {
@@ -494,32 +541,68 @@ describe('people through Access', () => {
     expect((await authorize({ 'Cf-Access-Jwt-Assertion': forged })).response.status).toBe(403);
   });
 
-  it('gives a person Access signed in a token, and the MCP server sees who', async () => {
-    const { response, clientId, verifier } = await authorize({
-      'Cf-Access-Jwt-Assertion': await accessJwt('ada@example.com'),
-    });
-    expect(response.status).toBe(302);
-    const code = new URL(response.headers.get('Location')!).searchParams.get('code')!;
-    const tokens = (await (
-      await auth.fetch(`${AUTH_ISSUER}/oauth/token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          code,
-          redirect_uri: REDIRECT_URI,
-          client_id: clientId,
-          code_verifier: verifier,
-          resource: MCP,
-        }),
-      })
-    ).json()) as TokenResponse;
+  it('asks the person before a client gets anything', async () => {
+    const ada = { 'Cf-Access-Jwt-Assertion': await accessJwt('ada@example.com') };
+    const { response } = await authorize(ada);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Location')).toBeNull();
+    const { html } = await consentPage(response);
+    // Who is signed in, where access would be sent, and what is asked for.
+    expect(html).toContain('ada@example.com');
+    expect(html).toContain('client.example');
+    expect(html).toContain('value="mcp:read"');
+  });
+
+  it('gives a person who approves a token, and the MCP server sees who', async () => {
+    const ada = { 'Cf-Access-Jwt-Assertion': await accessJwt('ada@example.com') };
+    const { response, clientId, verifier } = await authorize(ada);
+    const approved = await answerConsent(await consentPage(response), ada, { decision: 'approve' });
+    expect(approved.status).toBe(302);
+    const code = new URL(approved.headers.get('Location')!).searchParams.get('code')!;
+    const tokens = await redeem(code, clientId, verifier);
 
     const whoami = await mcp.fetch(MCP, { headers: { Authorization: `Bearer ${tokens.access_token}` } });
     expect(await whoami.json()).toEqual({
       principal: { type: 'person', email: 'ada@example.com' },
       scope: ['mcp:read'],
     });
+  });
+
+  it('gives the client only the scopes the person left ticked', async () => {
+    const ada = { 'Cf-Access-Jwt-Assertion': await accessJwt('ada@example.com') };
+    const { response, clientId, verifier } = await authorize(ada, 'mcp:read mcp:write');
+    const page = await consentPage(response);
+    expect(page.html).toContain('value="mcp:write"');
+    const approved = await answerConsent(page, ada, { decision: 'approve', scope: ['mcp:read'] });
+    const code = new URL(approved.headers.get('Location')!).searchParams.get('code')!;
+    expect((await redeem(code, clientId, verifier)).scope).toBe('mcp:read');
+  });
+
+  it('sends the client away with nothing when the person declines', async () => {
+    const ada = { 'Cf-Access-Jwt-Assertion': await accessJwt('ada@example.com') };
+    const { response } = await authorize(ada);
+    const declined = await answerConsent(await consentPage(response), ada, { decision: 'deny' });
+    expect(declined.status).toBe(302);
+    const redirect = new URL(declined.headers.get('Location')!);
+    expect(`${redirect.origin}${redirect.pathname}`).toBe(REDIRECT_URI);
+    expect(redirect.searchParams.get('error')).toBe('access_denied');
+    expect(redirect.searchParams.get('state')).toBe('xyz');
+    expect(redirect.searchParams.has('code')).toBe(false);
+  });
+
+  it('takes an answer only once, from the browser that was shown the page, with Access still in front', async () => {
+    const ada = { 'Cf-Access-Jwt-Assertion': await accessJwt('ada@example.com') };
+    const page = await consentPage((await authorize(ada)).response);
+
+    // A form posted from elsewhere carries the handle but not this browser's cookie.
+    const forged = await answerConsent(page, ada, { decision: 'approve', cookie: false });
+    expect(forged.status).toBe(400);
+    expect(forged.headers.get('Location')).toBeNull();
+    // Access is checked on the answer too, not only on the page.
+    expect((await answerConsent(page, {}, { decision: 'approve' })).status).toBe(403);
+
+    expect((await answerConsent(page, ada, { decision: 'approve' })).status).toBe(302);
+    expect((await answerConsent(page, ada, { decision: 'approve' })).status).toBe(400);
   });
 });
 
@@ -539,6 +622,15 @@ describe('the Access bridge', () => {
   it('refuses a token issued for another resource', async () => {
     const { access_token } = await accessToken(AGENT, { resource: MCP });
     expect((await rpc(bridge, BRIDGE, access_token, 'tools/list')).status).toBe(401);
+  });
+
+  it('takes no token that lacks the read scope', async () => {
+    // A read-only Worker that asks only for write gets a token with no scopes at all.
+    const { access_token, scope } = await accessToken(READER, { resource: BRIDGE, scope: 'mcp:write' });
+    expect(scope).toBe('');
+    const response = await rpc(bridge, BRIDGE, access_token, 'tools/list');
+    expect(response.status).toBe(403);
+    expect(response.headers.get('WWW-Authenticate')).toContain('insufficient_scope');
   });
 
   it('lets a caller no rule covers call nothing', async () => {

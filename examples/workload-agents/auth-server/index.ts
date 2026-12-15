@@ -1,7 +1,8 @@
-import { AuthorizationError, OAuthAuthorizationServer, type AuthRequest } from '@cloudflare/workers-oauth-provider';
+import { AuthorizationError, CimdFetchError, OAuthAuthorizationServer } from '@cloudflare/workers-oauth-provider';
 import { DurableObject, WorkerEntrypoint, env } from 'cloudflare:workers';
 import { verifyAccessJwt, type AccessEnv } from '../shared/access';
 import { agentKey, type AgentRef } from '../shared/agents';
+import { consentPage } from './consent';
 import {
   SCOPES,
   levelFor,
@@ -17,7 +18,8 @@ export type { AuthProps, PolicyLevel, Principal } from './policy';
 /**
  * One authorization server, two ways in:
  *
- * - People sign in at `/authorize` through Cloudflare Access, then get a token as usual.
+ * - People sign in at `/authorize` through Cloudflare Access, approve the client on a consent page
+ *   ([`consent.ts`](consent.ts)), then get a token as usual.
  * - Agents present a short-lived identity token at `/oauth/token` and get a token with no client
  *   registration and no refresh token: a Workers agent its `oidc_tokens` token, a Claude agent its
  *   Workload Authorization Grant. [`policy.ts`](policy.ts) says which agents, and what each may do.
@@ -63,33 +65,62 @@ const authorizationServer = new OAuthAuthorizationServer<Env>({
   workloadAuthorizationGrant,
 });
 
-/** `/authorize`, which Access protects: only people Access signed in reach the code below. */
+/**
+ * `/authorize`, which Access protects. A GET shows the consent page; the POST of its form is the
+ * person's answer, and only an approval completes the authorization.
+ *
+ * Access says who the person is, not that they want this client to act for them. Without the page,
+ * any client that could send a signed-in person to this URL would get their access.
+ */
 async function authorize(request: Request, env: Env): Promise<Response> {
-  const oauth = authorizationServer.getOAuthApi(env);
-
-  let oauthRequest: AuthRequest;
-  try {
-    oauthRequest = await oauth.parseAuthRequest(request);
-  } catch (error) {
-    if (!(error instanceof AuthorizationError)) throw error;
-    if (error.redirectTo) return Response.redirect(error.redirectTo, 302);
-    return new Response(error.description, { status: 400 });
+  if (request.method !== 'GET' && request.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, POST' } });
   }
-
+  const oauth = authorizationServer.getOAuthApi(env);
   // Never trust the header without verifying it: anything that reaches the Worker another way
-  // could set it.
-  const person = await verifyAccessJwt(request.headers.get('Cf-Access-Jwt-Assertion'), env);
-  if (!person) return new Response('Sign in through Cloudflare Access first', { status: 403 });
+  // could set it. Checked on the answer as well as on the page.
+  const signedIn = () => verifyAccessJwt(request.headers.get('Cf-Access-Jwt-Assertion'), env);
+  const signInFirst = () => new Response('Sign in through Cloudflare Access first', { status: 403 });
 
-  // TODO: ask the person to approve this client before completing (see docs/consent-page.md).
-  const { redirectTo } = await oauth.completeAuthorization({
-    request: oauthRequest,
-    userId: `person-${encodeURIComponent(person.email)}`,
-    metadata: { email: person.email },
-    scope: oauthRequest.scope.filter((scope) => SCOPES.includes(scope)),
-    props: { principal: { type: 'person', email: person.email } } satisfies AuthProps,
-  });
-  return Response.redirect(redirectTo, 302);
+  try {
+    if (request.method === 'GET') {
+      const oauthRequest = await oauth.parseAuthRequest(request);
+      const person = await signedIn();
+      if (!person) return signInFirst();
+      const details = await oauth.describeConsent(oauthRequest);
+      // The request is kept server-side; the form carries only a handle bound to this browser.
+      const consent = await oauth.beginConsent(oauthRequest);
+      consent.headers.set('Content-Type', 'text/html; charset=utf-8');
+      return new Response(consentPage(details, consent.handle, person.email), { headers: consent.headers });
+    }
+
+    const person = await signedIn();
+    if (!person) return signInFirst();
+    const form = await request.formData().catch(() => new FormData());
+    const handle = String(form.get('handle') ?? '');
+    if (form.get('decision') !== 'approve') {
+      const denied = await oauth.denyConsent(request, handle); // back to the client with access_denied
+      return new Response(null, { status: 302, headers: denied.headers });
+    }
+    const approved = await oauth.approveConsent(request, handle, { scope: form.getAll('scope').map(String) });
+    const { redirectTo } = await oauth.completeAuthorization({
+      request: approved.request, // from storage, not from the form
+      userId: `person-${encodeURIComponent(person.email)}`,
+      metadata: { email: person.email },
+      scope: approved.request.scope, // what the person left ticked
+      props: { principal: { type: 'person', email: person.email } } satisfies AuthProps,
+    });
+    approved.headers.set('Location', redirectTo);
+    return new Response(null, { status: 302, headers: approved.headers });
+  } catch (error) {
+    // A redirect back to the client is only safe once the client and its redirect URI are validated.
+    if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
+    if (error instanceof AuthorizationError || error instanceof CimdFetchError) {
+      const message = error instanceof AuthorizationError ? error.description : 'This app could not be verified.';
+      return new Response(message, { status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    }
+    throw error;
+  }
 }
 
 export default class AuthServer extends WorkerEntrypoint<Env> {

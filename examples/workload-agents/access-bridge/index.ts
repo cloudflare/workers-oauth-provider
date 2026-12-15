@@ -1,4 +1,8 @@
-import { OAuthResourceServer, type AuthorizationServerBinding } from '@cloudflare/workers-oauth-provider';
+import {
+  OAuthResourceServer,
+  insufficientScope,
+  type AuthorizationServerBinding,
+} from '@cloudflare/workers-oauth-provider';
 import { env } from 'cloudflare:workers';
 import type { AuthProps } from '../auth-server/index';
 import { rpcError } from '../shared/mcp';
@@ -61,6 +65,9 @@ export default new OAuthResourceServer<Env, AuthProps>({
   validateToken: (env) => env.AUTH_SERVER.validateToken,
   handler: {
     async fetch(request, env, ctx) {
+      // `requiredScopes` is what the resource advertises; holding the token to it is the handler's job.
+      if (!ctx.auth.scope.includes('mcp:read')) return insufficientScope(ctx.auth, ['mcp:read']);
+
       const { principal } = ctx.props;
       const caller = principal.type === 'agent' ? principal.subject : principal.email;
       const issuer = principal.type === 'agent' ? principal.issuer : null;

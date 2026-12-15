@@ -15,5 +15,5 @@
       "worker:<the agent Worker's ID>": [{ "agent": "release-bot", "nickname": "Release bot" }],
     },
   },
-  // SIGNING_KEY is a secret: an ES256 private JWK. See the README for a one-line way to make one.
+  // SIGNING_KEY is a secret: an ES256 private JWK. Leave out `kid`, or change it with the key.
 }
