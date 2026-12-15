@@ -68,7 +68,16 @@ export async function handleMcp(request: Request, server: McpServerOptions): Pro
       if (!tool) return rpcError(id, -32602, `Unknown tool: ${name}`);
       const refusal = server.beforeCall?.(name, tool);
       if (refusal) return refusal;
-      const value = await tool.call(params.arguments ?? {});
+      let value: unknown;
+      try {
+        value = await tool.call(params.arguments ?? {});
+      } catch (error) {
+        // A tool that fails is a result the caller can read (`isError`), not a broken server. The
+        // reason stays in this server's logs.
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(JSON.stringify({ event: 'mcp.tool_failed', tool: name, reason }));
+        return rpcResult(id, { isError: true, content: [{ type: 'text', text: `${name} failed` }] });
+      }
       return rpcResult(id, { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value });
     }
     default:
