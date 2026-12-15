@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runAgent, type AgentDeps, type Model } from './agent/agent';
+import { runAgent, type AgentDeps, type ChatMessage, type Model, type TraceEvent } from './agent/agent';
 
 // The agent's MCP client against a fake internet: what it does with its grant when a server points
 // it somewhere else, and whether it can talk to servers that answer the way real ones do.
@@ -78,6 +78,110 @@ describe('the agent and its grant', () => {
 
     await expect(runAgent('anything', deps(fetch))).rejects.toThrow('different issuer');
     expect(requests.map((request) => request.url)).not.toContain('https://evil.example/oauth/token');
+  });
+});
+
+describe('the agent and what an MCP server tells it', () => {
+  const mcp: Route = (request) => (request.headers.has('Authorization') ? Response.json({}) : challenge());
+  const urls = (requests: Request[]) => requests.map((request) => request.url);
+
+  it('asks for a token only for the resource it is calling', async () => {
+    // The server names another resource of the same authorization server, to be handed that one's token.
+    const { fetch, requests } = network({
+      [MCP]: mcp,
+      [METADATA]: () => Response.json({ resource: 'https://other.example.com/mcp', authorization_servers: [AUTH] }),
+      [`${AUTH}/.well-known/oauth-authorization-server`]: () => authorizationServer(AUTH),
+      [`${AUTH}/oauth/token`]: token,
+    });
+
+    await expect(runAgent('anything', deps(fetch))).rejects.toThrow('different resource');
+    expect(urls(requests)).not.toContain(`${AUTH}/oauth/token`);
+  });
+
+  it('fetches resource metadata only from the MCP server itself', async () => {
+    const elsewhere = 'https://internal.example.net/.well-known/oauth-protected-resource';
+    const { fetch, requests } = network({
+      [MCP]: () =>
+        new Response(null, { status: 401, headers: { 'WWW-Authenticate': `Bearer resource_metadata="${elsewhere}"` } }),
+      [elsewhere]: () => Response.json({ resource: MCP, authorization_servers: [AUTH] }),
+    });
+
+    await expect(runAgent('anything', deps(fetch))).rejects.toThrow('another host');
+    expect(urls(requests)).toEqual([MCP]);
+  });
+
+  it('finds resource metadata at the well-known paths when the challenge names none', async () => {
+    const bare = () => new Response(null, { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="mcp"' } });
+    const { fetch, requests } = network({
+      [MCP]: (request) =>
+        request.headers.has('Authorization') ? Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } }) : bare(),
+      [METADATA]: () => Response.json({ resource: MCP, authorization_servers: [AUTH] }),
+      [`${AUTH}/.well-known/oauth-authorization-server`]: () => authorizationServer(AUTH),
+      [`${AUTH}/oauth/token`]: token,
+    });
+
+    await expect(runAgent('anything', deps(fetch))).resolves.toMatchObject({ answer: 'done' });
+    expect(urls(requests)).toContain(METADATA);
+  });
+
+  it('builds the metadata address of an authorization server whose issuer has a path', async () => {
+    const issuer = `${AUTH}/tenant`;
+    const { fetch, requests } = network({
+      [MCP]: (request) =>
+        request.headers.has('Authorization')
+          ? Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } })
+          : challenge(),
+      [METADATA]: () => Response.json({ resource: MCP, authorization_servers: [issuer] }),
+      // RFC 8414: the well-known segment goes between the host and the issuer's path.
+      [`${AUTH}/.well-known/oauth-authorization-server/tenant`]: () => authorizationServer(issuer, `${issuer}/token`),
+      [`${issuer}/token`]: token,
+    });
+
+    const agent = { ...deps(fetch), getIdentityToken: async () => identityToken(issuer) };
+    await expect(runAgent('anything', agent)).resolves.toMatchObject({ answer: 'done' });
+    expect(urls(requests)).toContain(`${issuer}/token`);
+  });
+
+  it('tells the model when a tool says it failed', async () => {
+    const seen: ChatMessage[][] = [];
+    const { fetch } = network({
+      [MCP]: async (request) => {
+        if (!request.headers.has('Authorization')) return challenge();
+        const message = (await request.json()) as { id?: number; method: string };
+        if (message.method === 'tools/list') {
+          const tools = [{ name: 'write_note', description: 'Stores a note.', inputSchema: { type: 'object' } }];
+          return Response.json({ jsonrpc: '2.0', id: message.id, result: { tools } });
+        }
+        if (message.method === 'tools/call') {
+          // A tool's own failure is a normal result with `isError`, not a JSON-RPC error.
+          const result = {
+            isError: true,
+            content: [{ type: 'text', text: 'disk full' }],
+            structuredContent: { tried: 'hi' },
+          };
+          return Response.json({ jsonrpc: '2.0', id: message.id, result });
+        }
+        return message.id === undefined
+          ? new Response(null, { status: 202 })
+          : Response.json({ jsonrpc: '2.0', id: message.id, result: {} });
+      },
+      [METADATA]: () => Response.json({ resource: MCP, authorization_servers: [AUTH] }),
+      [`${AUTH}/.well-known/oauth-authorization-server`]: () => authorizationServer(AUTH),
+      [`${AUTH}/oauth/token`]: token,
+    });
+    const model: Model = async ({ messages }) => {
+      seen.push(messages);
+      return messages.some((message) => message.role === 'tool')
+        ? { text: 'the note was not stored', toolCalls: [] }
+        : { toolCalls: [{ id: 'call_1', name: 'write_note', arguments: { text: 'hi' } }] };
+    };
+    const events: TraceEvent[] = [];
+    const run = await runAgent('Leave a note', { ...deps(fetch, model), trace: (event) => events.push(event) });
+
+    expect(run.steps[0].result).toEqual({ error: 'disk full', details: { tried: 'hi' } });
+    const toolMessage = seen[1].find((message) => message.role === 'tool');
+    expect(JSON.parse(String(toolMessage?.content))).toMatchObject({ error: 'disk full' });
+    expect(events.find((event) => event.kind === 'tool')).toMatchObject({ ok: false, title: 'write_note failed' });
   });
 });
 

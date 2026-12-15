@@ -214,10 +214,26 @@ class McpClient {
   async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
     try {
       const result = (await this.#rpc('tools/call', { name, arguments: args })) as {
+        isError?: boolean;
         structuredContent?: unknown;
         content?: Array<{ text?: string }>;
       };
-      const value = result.structuredContent ?? result.content?.map((part) => part.text).join('\n');
+      const text = result.content?.map((part) => part.text).join('\n');
+      if (result.isError) {
+        // The tool ran and says it failed: a normal result, not a JSON-RPC error. The model has to be told.
+        const failure = {
+          error: text || 'The tool reported an error',
+          ...(result.structuredContent !== undefined ? { details: result.structuredContent } : {}),
+        };
+        this.deps.trace?.({
+          kind: 'tool',
+          title: `${name} failed`,
+          ok: false,
+          detail: { name, arguments: args, ...failure },
+        });
+        return failure;
+      }
+      const value = result.structuredContent ?? text;
       this.deps.trace?.({
         kind: 'tool',
         title: `Called ${name}`,
@@ -239,19 +255,21 @@ class McpClient {
     }
   }
 
-  /** Find the authorization server the way any MCP client does: from the MCP server's 401. */
+  /**
+   * Find the authorization server the way any MCP client does: from the MCP server's 401.
+   *
+   * Everything the MCP server says here is unverified, so each step is held to what the agent
+   * already knows: metadata comes from the server's own host, names the URL the agent is calling,
+   * and describes the issuer it was fetched for.
+   */
   async discover(): Promise<{ resource: string; issuer: string; tokenEndpoint: string }> {
     if (this.#server) return this.#server;
     const challenge = await this.deps.fetch(this.deps.mcpUrl, { method: 'POST' });
     const header = challenge.headers.get('WWW-Authenticate') ?? '';
-    const metadataUrl = /resource_metadata="([^"]+)"/.exec(header)?.[1];
-    if (!metadataUrl) throw new Error('The MCP server did not say where its authorization server is');
-    const resource = (await (await this.deps.fetch(metadataUrl)).json()) as {
-      resource: string;
-      authorization_servers: string[];
-    };
+    const resource = await this.#resourceMetadata(/resource_metadata="([^"]+)"/.exec(header)?.[1]);
+
     const issuer = resource.authorization_servers[0];
-    const server = (await (await this.deps.fetch(`${issuer}/.well-known/oauth-authorization-server`)).json()) as {
+    const server = (await (await this.deps.fetch(authorizationServerMetadataUrl(issuer))).json()) as {
       issuer?: string;
       token_endpoint: string;
       grant_types_supported?: string[];
@@ -274,8 +292,51 @@ class McpClient {
     if (!accepts) throw new Error(`${issuer} does not accept workload grants`);
     // RFC 8414 §3.3: metadata must describe the issuer it was fetched for, or its endpoints are not that issuer's.
     if (server.issuer !== issuer) throw new Error(`${issuer} published metadata for a different issuer`);
+    if (!isHttps(server.token_endpoint)) throw new Error(`${issuer} has no https token endpoint`);
     this.#server = { resource: resource.resource, issuer, tokenEndpoint: server.token_endpoint };
     return this.#server;
+  }
+
+  /**
+   * The MCP server's protected resource metadata (RFC 9728): from the URL its challenge names, or
+   * else from the well-known paths, the one for this endpoint first.
+   *
+   * The URL is fetched only on the MCP server's own host, so a server cannot send the agent to
+   * fetch somewhere else. And the metadata must name the resource the agent is calling (RFC 9728
+   * §3.3): otherwise a server could name another resource of the same authorization server and be
+   * handed a token meant for that one.
+   */
+  async #resourceMetadata(
+    fromChallenge: string | undefined
+  ): Promise<{ resource: string; authorization_servers: string[] }> {
+    const mcp = new URL(this.deps.mcpUrl);
+    const path = mcp.pathname.replace(/\/+$/, '');
+    const wellKnown = `${mcp.origin}/.well-known/oauth-protected-resource`;
+    // Each place to look, and the resource identifier metadata found there has to carry.
+    const places: Array<{ url: string; resource: string }> = fromChallenge
+      ? [{ url: fromChallenge, resource: mcp.href }]
+      : [
+          ...(path ? [{ url: `${wellKnown}${path}`, resource: mcp.href }] : []),
+          { url: wellKnown, resource: mcp.origin },
+        ];
+
+    for (const place of places) {
+      if (!isHttps(place.url) || new URL(place.url).origin !== mcp.origin) {
+        throw new Error('The MCP server pointed at metadata on another host');
+      }
+      const response = await this.deps.fetch(place.url);
+      if (!response.ok) continue;
+      const metadata = (await response.json()) as { resource?: unknown; authorization_servers?: unknown };
+      const servers = metadata.authorization_servers;
+      if (typeof metadata.resource !== 'string' || !sameUrl(metadata.resource, place.resource)) {
+        throw new Error('The MCP server published metadata for a different resource');
+      }
+      if (!Array.isArray(servers) || !isHttps(servers[0])) {
+        throw new Error('The MCP server named no https authorization server');
+      }
+      return { resource: metadata.resource, authorization_servers: servers as string[] };
+    }
+    throw new Error('The MCP server did not say where its authorization server is');
   }
 
   /** Ask the platform for a grant naming this agent. */
@@ -395,6 +456,32 @@ class McpClient {
     this.#access = { token: exchanged.token, expiresAt: now + exchanged.expiresIn };
     return exchanged.token;
   }
+}
+
+const isHttps = (value: unknown): value is string => {
+  try {
+    return typeof value === 'string' && new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+/** Whether two URLs are the same once parsed, so `https://host` and `https://host/` are. */
+const sameUrl = (a: string, b: string) => {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Where an authorization server publishes its metadata (RFC 8414 §3.1): the well-known segment
+ * goes between the host and the issuer's path, not after the path.
+ */
+function authorizationServerMetadataUrl(issuer: string): string {
+  const { origin, pathname } = new URL(issuer);
+  return `${origin}/.well-known/oauth-authorization-server${pathname.replace(/\/+$/, '')}`;
 }
 
 /** The audiences a grant names, read without verifying it: the agent only decides where to send it. */
