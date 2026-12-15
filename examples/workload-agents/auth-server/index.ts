@@ -65,6 +65,16 @@ const authorizationServer = new OAuthAuthorizationServer<Env>({
   workloadAuthorizationGrant,
 });
 
+/** How long a consent page can be answered: the lifetime of the library's own consent handle. */
+const CONSENT_SECONDS = 600;
+
+/** Where the person a consent page was shown to is kept, under a hash of the page's handle. */
+async function shownToKey(handle: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(handle));
+  const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `example-consent-shown-to:${hex}`;
+}
+
 /**
  * `/authorize`, which Access protects. A GET shows the consent page; the POST of its form is the
  * person's answer, and only an approval completes the authorization.
@@ -84,12 +94,16 @@ async function authorize(request: Request, env: Env): Promise<Response> {
 
   try {
     if (request.method === 'GET') {
-      const oauthRequest = await oauth.parseAuthRequest(request);
+      const parsed = await oauth.parseAuthRequest(request);
       const person = await signedIn();
       if (!person) return signInFirst();
+      // Offer only what this server can grant: a scope it would refuse at approval has no place on the page.
+      const oauthRequest = { ...parsed, scope: parsed.scope.filter((scope) => SCOPES.includes(scope)) };
       const details = await oauth.describeConsent(oauthRequest);
       // The request is kept server-side; the form carries only a handle bound to this browser.
       const consent = await oauth.beginConsent(oauthRequest);
+      // The page names one person. Remember who, so the answer is taken from them alone.
+      await env.OAUTH_KV.put(await shownToKey(consent.handle), person.email, { expirationTtl: CONSENT_SECONDS });
       consent.headers.set('Content-Type', 'text/html; charset=utf-8');
       return new Response(consentPage(details, consent.handle, person.email), { headers: consent.headers });
     }
@@ -98,6 +112,14 @@ async function authorize(request: Request, env: Env): Promise<Response> {
     if (!person) return signInFirst();
     const form = await request.formData().catch(() => new FormData());
     const handle = String(form.get('handle') ?? '');
+    // The browser's Access session can change between the page and its answer. An approval given
+    // on a page that named one account must not authorize another.
+    if ((await env.OAUTH_KV.get(await shownToKey(handle))) !== person.email) {
+      return new Response('This page was shown to a different account. Start again from the app.', {
+        status: 400,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
     if (form.get('decision') !== 'approve') {
       const denied = await oauth.denyConsent(request, handle); // back to the client with access_denied
       return new Response(null, { status: 302, headers: denied.headers });

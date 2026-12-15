@@ -304,7 +304,9 @@ class McpClient {
    * The URL is fetched only on the MCP server's own host, so a server cannot send the agent to
    * fetch somewhere else. And the metadata must name the resource the agent is calling (RFC 9728
    * §3.3): otherwise a server could name another resource of the same authorization server and be
-   * handed a token meant for that one.
+   * handed a token meant for that one. A resource may cover a whole path, so metadata the
+   * challenge names is accepted when its resource is the endpoint or a parent of it; metadata
+   * found at a well-known path has to carry the identifier that path was built from.
    */
   async #resourceMetadata(
     fromChallenge: string | undefined
@@ -312,12 +314,12 @@ class McpClient {
     const mcp = new URL(this.deps.mcpUrl);
     const path = mcp.pathname.replace(/\/+$/, '');
     const wellKnown = `${mcp.origin}/.well-known/oauth-protected-resource`;
-    // Each place to look, and the resource identifier metadata found there has to carry.
-    const places: Array<{ url: string; resource: string }> = fromChallenge
-      ? [{ url: fromChallenge, resource: mcp.href }]
+    // Each place to look, and which resource identifiers metadata found there may carry.
+    const places: Array<{ url: string; names: (resource: string) => boolean }> = fromChallenge
+      ? [{ url: fromChallenge, names: (resource) => covers(resource, mcp) }]
       : [
-          ...(path ? [{ url: `${wellKnown}${path}`, resource: mcp.href }] : []),
-          { url: wellKnown, resource: mcp.origin },
+          ...(path ? [{ url: `${wellKnown}${path}`, names: (resource: string) => sameUrl(resource, mcp.href) }] : []),
+          { url: wellKnown, names: (resource) => sameUrl(resource, mcp.origin) },
         ];
 
     for (const place of places) {
@@ -328,7 +330,7 @@ class McpClient {
       if (!response.ok) continue;
       const metadata = (await response.json()) as { resource?: unknown; authorization_servers?: unknown };
       const servers = metadata.authorization_servers;
-      if (typeof metadata.resource !== 'string' || !sameUrl(metadata.resource, place.resource)) {
+      if (typeof metadata.resource !== 'string' || !place.names(metadata.resource)) {
         throw new Error('The MCP server published metadata for a different resource');
       }
       if (!Array.isArray(servers) || !isHttps(servers[0])) {
@@ -474,6 +476,22 @@ const sameUrl = (a: string, b: string) => {
     return false;
   }
 };
+
+/**
+ * Whether a resource identifier covers an endpoint: the same origin, and the endpoint's path is the
+ * resource's or lies beneath it. `/mcp` covers `/mcp/tools`, and neither `/mcp-admin` nor `/mc` does.
+ */
+function covers(resource: string, endpoint: URL): boolean {
+  let base: URL;
+  try {
+    base = new URL(resource);
+  } catch {
+    return false;
+  }
+  if (base.origin !== endpoint.origin || base.search || base.hash) return false;
+  const prefix = base.pathname.replace(/\/+$/, '');
+  return endpoint.pathname === prefix || endpoint.pathname.startsWith(`${prefix}/`);
+}
 
 /**
  * Where an authorization server publishes its metadata (RFC 8414 §3.1): the well-known segment

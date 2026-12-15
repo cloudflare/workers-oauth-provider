@@ -470,6 +470,16 @@ describe('an AI agent on Cloudflare Workers', () => {
     }
   });
 
+  it('stores a whole note or none of it', async () => {
+    const { access_token } = await accessToken(AGENT, { scope: 'mcp:read mcp:write' });
+    const tooLong = await callTool(mcp, MCP, access_token, 'write_note', { text: 'x'.repeat(2001) });
+    // Refused, with the reason, rather than stored short and reported as stored.
+    expect(tooLong.result).toMatchObject({ isError: true });
+    expect(JSON.stringify(tooLong.result)).toContain('2,000');
+    const fits = await callTool(mcp, MCP, access_token, 'write_note', { text: 'x'.repeat(2000) });
+    expect(fits.result?.structuredContent).toMatchObject({ stored: true, text: 'x'.repeat(2000) });
+  });
+
   it('lets only the Workers the policy names write', async () => {
     const reader = await accessToken(READER, { scope: 'mcp:read mcp:write' });
     expect(reader.scope).toBe('mcp:read');
@@ -576,6 +586,33 @@ describe('people through Access', () => {
     const approved = await answerConsent(page, ada, { decision: 'approve', scope: ['mcp:read'] });
     const code = new URL(approved.headers.get('Location')!).searchParams.get('code')!;
     expect((await redeem(code, clientId, verifier)).scope).toBe('mcp:read');
+  });
+
+  it('offers only the scopes this server can grant', async () => {
+    const ada = { 'Cf-Access-Jwt-Assertion': await accessJwt('ada@example.com') };
+    const { response, clientId, verifier } = await authorize(ada, 'mcp:read offline_access');
+    const page = await consentPage(response);
+    expect(page.html).toContain('value="mcp:read"');
+    expect(page.html).not.toContain('offline_access');
+    // Approving the page as shown works, rather than failing on a scope it should not have offered.
+    const approved = await answerConsent(page, ada, { decision: 'approve' });
+    expect(approved.status).toBe(302);
+    const code = new URL(approved.headers.get('Location')!).searchParams.get('code')!;
+    expect((await redeem(code, clientId, verifier)).scope).toBe('mcp:read');
+  });
+
+  it('takes the answer only from the person the page was shown to', async () => {
+    const ada = { 'Cf-Access-Jwt-Assertion': await accessJwt('ada@example.com') };
+    const bob = { 'Cf-Access-Jwt-Assertion': await accessJwt('bob@example.com') };
+    const page = await consentPage((await authorize(ada)).response);
+    expect(page.html).toContain('ada@example.com');
+
+    // The browser's Access session changed to another account after the page was shown.
+    const switched = await answerConsent(page, bob, { decision: 'approve' });
+    expect(switched.status).toBe(400);
+    expect(switched.headers.get('Location')).toBeNull();
+    // The person the page named can still answer it.
+    expect((await answerConsent(page, ada, { decision: 'approve' })).status).toBe(302);
   });
 
   it('sends the client away with nothing when the person declines', async () => {

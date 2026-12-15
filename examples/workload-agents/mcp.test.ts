@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { handleMcp } from './shared/mcp';
+import { ToolInputError, handleMcp } from './shared/mcp';
 
 // The example's minimal MCP server, on its own.
 
@@ -9,6 +9,27 @@ const call = (name: string) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
   });
+
+describe('a tool that refuses its input', () => {
+  it('tells the caller why, since the reason is about what they sent', async () => {
+    const response = await handleMcp(call('write_note'), {
+      name: 'test',
+      tools: {
+        write_note: {
+          description: 'Stores a note.',
+          call: () => {
+            throw new ToolInputError('text must be at most 2,000 characters');
+          },
+        },
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      result: { isError: true, content: [{ type: 'text', text: 'text must be at most 2,000 characters' }] },
+    });
+  });
+});
 
 describe('a tool that throws', () => {
   it('is answered as a failed tool call the caller can read, not as a broken server', async () => {

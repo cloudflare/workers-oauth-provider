@@ -5,7 +5,7 @@ import {
 } from '@cloudflare/workers-oauth-provider';
 import { DurableObject, WorkerEntrypoint, env } from 'cloudflare:workers';
 import type { AuthProps } from '../auth-server/index';
-import { handleMcp } from '../shared/mcp';
+import { ToolInputError, handleMcp } from '../shared/mcp';
 
 /**
  * An MCP server that people and agents both call with tokens from `auth-server`. It has one code
@@ -107,11 +107,13 @@ export default new OAuthResourceServer<Env, AuthProps>({
             scopes: ['mcp:read', 'mcp:write'],
             inputSchema: {
               type: 'object',
-              properties: { text: { type: 'string', description: 'The note to store' } },
+              properties: { text: { type: 'string', maxLength: 2000, description: 'The note to store' } },
               required: ['text'],
             },
             call: async (args) => {
-              const text = String(args.text ?? '').slice(0, 2000);
+              const text = String(args.text ?? '');
+              // A note is stored whole or not at all: never cut short and reported as stored.
+              if (text.length > 2000) throw new ToolInputError('text must be at most 2,000 characters');
               // In a Durable Object, not in this isolate's memory, which is gone at the next deploy.
               await log.addNote({ at: new Date().toISOString(), by: who, text });
               return { stored: true, text, by: ctx.props.principal };

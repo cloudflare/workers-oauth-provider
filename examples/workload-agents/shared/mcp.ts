@@ -4,6 +4,12 @@
  * a real server would use the MCP SDK.
  */
 
+/**
+ * Thrown by a tool to refuse what it was sent. The message goes to the caller, so write it for
+ * them; any other error a tool throws is answered without its message.
+ */
+export class ToolInputError extends Error {}
+
 /** One tool. */
 export interface Tool {
   description: string;
@@ -72,8 +78,11 @@ export async function handleMcp(request: Request, server: McpServerOptions): Pro
       try {
         value = await tool.call(params.arguments ?? {});
       } catch (error) {
-        // A tool that fails is a result the caller can read (`isError`), not a broken server. The
-        // reason stays in this server's logs.
+        // A tool that fails is a result the caller can read (`isError`), not a broken server.
+        if (error instanceof ToolInputError) {
+          return rpcResult(id, { isError: true, content: [{ type: 'text', text: error.message }] });
+        }
+        // Anything else is this server's own trouble: the reason stays in its logs.
         const reason = error instanceof Error ? error.message : String(error);
         console.error(JSON.stringify({ event: 'mcp.tool_failed', tool: name, reason }));
         return rpcResult(id, { isError: true, content: [{ type: 'text', text: `${name} failed` }] });

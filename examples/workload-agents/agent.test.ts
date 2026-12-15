@@ -98,6 +98,35 @@ describe('the agent and what an MCP server tells it', () => {
     expect(urls(requests)).not.toContain(`${AUTH}/oauth/token`);
   });
 
+  it('takes a resource that covers the endpoint it is calling, and no sibling of it', async () => {
+    // The server's resource is /mcp; the agent is pointed at an endpoint beneath it.
+    const endpoint = `${MCP}/tools`;
+    const serve = (resource: string) =>
+      network({
+        [endpoint]: (request) =>
+          request.headers.has('Authorization')
+            ? Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [] } })
+            : challenge(),
+        [METADATA]: () => Response.json({ resource, authorization_servers: [AUTH] }),
+        [`${AUTH}/.well-known/oauth-authorization-server`]: () => authorizationServer(AUTH),
+        [`${AUTH}/oauth/token`]: token,
+      });
+
+    const covered = serve(MCP);
+    await expect(runAgent('anything', { ...deps(covered.fetch), mcpUrl: endpoint })).resolves.toMatchObject({
+      answer: 'done',
+    });
+    // The token is asked for under the server's own identifier, not the endpoint's URL.
+    const exchange = covered.requests.find((request) => request.url === `${AUTH}/oauth/token`)!;
+    expect(new URLSearchParams(await exchange.text()).get('resource')).toBe(MCP);
+
+    for (const other of ['https://mcp.example.com/mcp-admin', 'https://mcp.example.com/mc', `${endpoint}/deeper`]) {
+      const { fetch, requests } = serve(other);
+      await expect(runAgent('anything', { ...deps(fetch), mcpUrl: endpoint })).rejects.toThrow('different resource');
+      expect(urls(requests)).not.toContain(`${AUTH}/oauth/token`);
+    }
+  });
+
   it('fetches resource metadata only from the MCP server itself', async () => {
     const elsewhere = 'https://internal.example.net/.well-known/oauth-protected-resource';
     const { fetch, requests } = network({
