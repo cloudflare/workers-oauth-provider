@@ -11,7 +11,13 @@ import { isValidOAuthScopeToken } from '../oauth-capabilities';
 import { EMA_SUPPORTED_JWT_ALGORITHMS, type EmaSupportedAlg } from '../ema/constants';
 import { parseIdJag } from '../ema/parser';
 import { err, ok, type Result } from '../ema/result';
-import { WAG_DEFAULT_JWT_ALGORITHMS, WAG_JWT_TYPE, WAG_NICKNAME_MAX_LENGTH, WAG_USER_ID_PREFIX } from './constants';
+import {
+  WAG_DEFAULT_JWT_ALGORITHMS,
+  WAG_JWT_TYPE,
+  WAG_MAX_ACCESS_TOKEN_OUTLIVES_GRANT_SECONDS,
+  WAG_NICKNAME_MAX_LENGTH,
+  WAG_USER_ID_PREFIX,
+} from './constants';
 import type { WagValidationError } from './result';
 import type { ValidatedWag, WagAgent, WagClaims, WagClaimsMapperResult, WagRegistration } from './types';
 
@@ -266,6 +272,27 @@ export function validateWagMapperResult(result: unknown): Result<WagClaimsMapper
   }
 
   return ok({ scope: r.scope, props: r.props, metadata: r.metadata, accessTokenTTL: r.accessTokenTTL });
+}
+
+// ─── Access token lifetime ────────────────────────────────────────────────────
+
+/**
+ * Cut an access token's lifetime so the token ends no more than five minutes after its grant does
+ * (`WAG_MAX_ACCESS_TOKEN_OUTLIVES_GRANT_SECONDS`). The draft: the server SHOULD NOT issue access
+ * tokens that outlive the assertion by a significant period (RFC 7521 §4.1). A configured or
+ * mapped lifetime is the deployer's wish; this is the ceiling on it.
+ *
+ * Never below `minTtlSeconds`, the shortest lifetime storage can hold: a grant accepted within the
+ * clock skew after its `exp` has no life left to add to.
+ */
+export function capWagAccessTokenTTL(input: {
+  ttl: number;
+  assertionExp: number;
+  now: number;
+  minTtlSeconds: number;
+}): number {
+  const longest = input.assertionExp - input.now + WAG_MAX_ACCESS_TOKEN_OUTLIVES_GRANT_SECONDS;
+  return Math.max(input.minTtlSeconds, Math.min(input.ttl, longest));
 }
 
 // ─── Agent identity ───────────────────────────────────────────────────────────

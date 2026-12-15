@@ -628,10 +628,29 @@ describe('Workload Authorization Grant', () => {
         (await (await exchange(configured, await signJwt(maKey, managedAgentsClaims()))).json<any>()).expires_in
       ).toBe(120);
 
-      const mapped = createProvider({}, { mapClaims: async () => ({ scope: [], props: {}, accessTokenTTL: 900 }) });
+      const mapped = createProvider({}, { mapClaims: async () => ({ scope: [], props: {}, accessTokenTTL: 200 }) });
       expect((await (await exchange(mapped, await signJwt(maKey, managedAgentsClaims()))).json<any>()).expires_in).toBe(
-        900
+        200
       );
+    });
+
+    it('never lets a token outlive its grant by more than five minutes, whatever lifetime is configured', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const expiresIn = async (provider: BaseOAuthProvider<TestEnv>, assertion: string) =>
+          (await (await exchange(provider, assertion)).json<any>()).expires_in;
+
+        // An hour is configured; a 45-second grant gets 45 seconds plus the five minutes.
+        const configured = createProvider({}, { accessTokenTTL: 3600 });
+        expect(await expiresIn(configured, await signJwt(maKey, managedAgentsClaims()))).toBe(345);
+        // The same for a lifetime the mapper asks for, and it follows the grant: ten minutes plus five.
+        const mapped = createProvider({}, { mapClaims: async () => ({ scope: [], props: {}, accessTokenTTL: 3600 }) });
+        expect(await expiresIn(mapped, await signJwt(tagKey, claudeTagClaims()))).toBe(900);
+        // The default lifetime is never cut short.
+        expect(await expiresIn(createProvider(), await signJwt(maKey, managedAgentsClaims()))).toBe(300);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

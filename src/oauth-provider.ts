@@ -70,6 +70,7 @@ import { wagErrorToWire, type WagValidationError } from './wag/result';
 import type { WagOptions, WagRegistration } from './wag/types';
 import {
   acceptsWagJwtType,
+  capWagAccessTokenTTL,
   deriveWagAgent,
   matchWagRegistration,
   peekAssertionJwtType,
@@ -5112,6 +5113,13 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       minTtlSeconds: KV_MIN_EXPIRATION_TTL_SECONDS,
     });
     if (!ttl.ok) return ttl;
+    // Whatever lifetime was configured or mapped, the token ends within five minutes of its grant.
+    const accessTokenTTLSeconds = capWagAccessTokenTTL({
+      ttl: ttl.value,
+      assertionExp: claims.exp,
+      now: issueNow,
+      minTtlSeconds: KV_MIN_EXPIRATION_TTL_SECONDS,
+    });
 
     return ok(
       await this.issueEmaAccessToken({
@@ -5124,7 +5132,7 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
         },
         assertionScopes,
         resource,
-        accessTokenTTLSeconds: ttl.value,
+        accessTokenTTLSeconds,
         env,
         now: issueNow,
       })

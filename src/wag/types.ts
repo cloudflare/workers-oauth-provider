@@ -151,7 +151,10 @@ export interface WagClaimsMapperResult {
    * agent. Defaults to `{ workloadAuthorizationGrant: { issuer, tenant, subject } }`.
    */
   metadata?: unknown;
-  /** Lifetime of this token in seconds, overriding `WagOptions.accessTokenTTL`. At least 60. */
+  /**
+   * Lifetime of this token in seconds, overriding `WagOptions.accessTokenTTL`. At least 60. Cut
+   * down, like that option, so the token ends within five minutes of its grant.
+   */
   accessTokenTTL?: number;
 }
 
@@ -187,7 +190,13 @@ export interface WagOptions<Env = Cloudflare.Env> {
   /** How long fetched keys and discovery documents are cached, in seconds. Defaults to 300. */
   jwksCacheTtlSeconds?: number;
 
-  /** Lifetime of issued access tokens, in seconds. Defaults to 300. At least 60. */
+  /**
+   * Lifetime of issued access tokens, in seconds. Defaults to 300. At least 60.
+   *
+   * A token never outlives its grant by more than five minutes, so a longer lifetime is cut down
+   * to the grant's remaining life plus five minutes. The draft asks that tokens not outlive the
+   * grant by a significant period, and there is no refresh token to extend one.
+   */
   accessTokenTTL?: number;
 }
 

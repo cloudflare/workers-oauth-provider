@@ -10,6 +10,7 @@ import { wagErrorToWire } from '../src/wag/result';
 import type { WagRegistration } from '../src/wag/types';
 import {
   acceptsWagJwtType,
+  capWagAccessTokenTTL,
   deriveWagAgent,
   isWagJwtType,
   isWellFormedWagRegistration,
@@ -225,6 +226,29 @@ describe('mapper results', () => {
     expect(validateWagMapperResult({ scope: [], props: {}, accessTokenTTL: 1.5 })).toMatchObject({
       error: { reason: 'invalid_mapped_ttl' },
     });
+  });
+});
+
+describe('access token lifetime', () => {
+  const now = 1_800_000_000;
+  const cap = (ttl: number, grantExpiresIn: number) =>
+    capWagAccessTokenTTL({ ttl, assertionExp: now + grantExpiresIn, now, minTtlSeconds: 60 });
+
+  it('leaves a lifetime alone when the token ends within five minutes of its grant', () => {
+    expect(cap(300, 45)).toBe(300);
+    expect(cap(345, 45)).toBe(345);
+    expect(cap(120, 600)).toBe(120);
+  });
+
+  it('cuts a longer lifetime down to the grant’s remaining life plus five minutes', () => {
+    expect(cap(3600, 45)).toBe(345);
+    expect(cap(3600, 600)).toBe(900);
+    // A grant accepted in the clock skew just after its `exp` has no life left.
+    expect(cap(300, -30)).toBe(270);
+  });
+
+  it('never goes below the shortest lifetime storage can hold', () => {
+    expect(cap(300, -600)).toBe(60);
   });
 });
 

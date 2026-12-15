@@ -27,6 +27,13 @@ export const WAG_DEFAULT_MAX_ASSERTION_LIFETIME_SECONDS = 10 * 60;
 /** Default lifetime of an access token issued for a WAG. The draft: SHOULD NOT significantly outlive the grant. */
 export const WAG_DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 5 * 60;
 
+/**
+ * Longest an access token may outlive the grant it was issued for, whatever lifetime is configured.
+ * The draft: the server SHOULD NOT issue access tokens that outlive the assertion by a significant
+ * period (RFC 7521 §4.1). Equal to the default lifetime, so the default is never cut short.
+ */
+export const WAG_MAX_ACCESS_TOKEN_OUTLIVES_GRANT_SECONDS = 5 * 60;
+
 /** Default signing algorithms for a registration. Claude Managed Agents and Claude Tag both sign with ES256. */
 export const WAG_DEFAULT_JWT_ALGORITHMS = ['ES256'] as const;
 
