@@ -478,6 +478,10 @@ describe('an AI agent on Cloudflare Workers', () => {
     expect(JSON.stringify(tooLong.result)).toContain('2,000');
     const fits = await callTool(mcp, MCP, access_token, 'write_note', { text: 'x'.repeat(2000) });
     expect(fits.result?.structuredContent).toMatchObject({ stored: true, text: 'x'.repeat(2000) });
+    // The limit counts characters as the schema's `maxLength` does: an emoji is one, not two.
+    const emoji = '😀'.repeat(1500);
+    const withEmoji = await callTool(mcp, MCP, access_token, 'write_note', { text: emoji });
+    expect(withEmoji.result?.structuredContent).toMatchObject({ stored: true, text: emoji });
   });
 
   it('lets only the Workers the policy names write', async () => {

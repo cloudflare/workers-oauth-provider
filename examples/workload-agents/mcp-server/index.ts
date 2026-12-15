@@ -113,7 +113,8 @@ export default new OAuthResourceServer<Env, AuthProps>({
             call: async (args) => {
               const text = String(args.text ?? '');
               // A note is stored whole or not at all: never cut short and reported as stored.
-              if (text.length > 2000) throw new ToolInputError('text must be at most 2,000 characters');
+              // Counted in characters (code points), as the schema's `maxLength` is: an emoji is one.
+              if ([...text].length > 2000) throw new ToolInputError('text must be at most 2,000 characters');
               // In a Durable Object, not in this isolate's memory, which is gone at the next deploy.
               await log.addNote({ at: new Date().toISOString(), by: who, text });
               return { stored: true, text, by: ctx.props.principal };
