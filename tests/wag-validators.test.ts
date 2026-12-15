@@ -171,6 +171,16 @@ describe('claims', () => {
     expect(validate(claims({ exp: NOW + 661 }))).toMatchObject({ error: { reason: 'lifetime_too_long' } });
   });
 
+  it('takes NumericDates with fractions, as JWT allows, and nothing that is not a finite number', () => {
+    const fractional = validate(claims({ iat: NOW + 0.125, nbf: NOW - 0.5, exp: NOW + 60.125 }));
+    expect(fractional).toMatchObject({ ok: true, value: { claims: { iat: NOW + 0.125, exp: NOW + 60.125 } } });
+    // The comparisons keep the fraction: half a second past the skew is still too late.
+    expect(validate(claims({ exp: NOW - 60.5 }))).toMatchObject({ error: { reason: 'expired' } });
+    for (const exp of [Number.POSITIVE_INFINITY, Number.NaN, -1, `${NOW + 60}`, null]) {
+      expect(validate(claims({ exp }))).toMatchObject({ error: { reason: 'invalid_claim', claim: 'exp' } });
+    }
+  });
+
   it('keeps nickname for display only: truncated, and dropped when not a string', () => {
     const long = 'n'.repeat(100);
     const result = validate(claims({ nickname: long }));
@@ -249,6 +259,11 @@ describe('access token lifetime', () => {
 
   it('never goes below the shortest lifetime storage can hold', () => {
     expect(cap(300, -600)).toBe(60);
+  });
+
+  it('gives whole seconds when the grant’s expiry has a fraction', () => {
+    expect(cap(3600, 45.75)).toBe(345);
+    expect(cap(300, -30.5)).toBe(269);
   });
 });
 

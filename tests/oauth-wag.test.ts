@@ -634,6 +634,30 @@ describe('Workload Authorization Grant', () => {
       );
     });
 
+    it('takes a grant whose timestamps have fractions of a second', async () => {
+      // A fixed clock, part-way through a second, so the lifetimes below are exact.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(1_800_000_000_400);
+      try {
+        const provider = createProvider({}, { accessTokenTTL: 3600 });
+        const iat = Date.now() / 1000;
+        const assertion = await signJwt(maKey, managedAgentsClaims({ iat, nbf: iat - 15.5, exp: iat + 45.25 }));
+        const put = vi.spyOn(mockEnv.OAUTH_KV, 'put');
+
+        const response = await exchange(provider, assertion);
+        expect(response.status).toBe(200);
+        // The grant has 45.65 seconds left; the token gets that plus five minutes, in whole seconds.
+        expect((await response.json<any>()).expires_in).toBe(345);
+        // Every lifetime handed to storage is whole seconds too, the replay marker's included.
+        const ttls = put.mock.calls.map(([, , options]) => options?.expirationTtl);
+        expect(ttls.length).toBeGreaterThan(0);
+        expect(ttls.every((ttl) => ttl === undefined || Number.isInteger(ttl))).toBe(true);
+        expect(await expectRefused(await exchange(provider, assertion))).toBe('replayed');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('never lets a token outlive its grant by more than five minutes, whatever lifetime is configured', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       try {

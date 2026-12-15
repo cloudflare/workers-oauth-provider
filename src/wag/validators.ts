@@ -158,7 +158,7 @@ interface ValidateWagClaimsInput {
  *
  * Enforces, in order:
  *   - `iss` equals the matched registration's issuer, and its tenant claim (if any) still matches
- *   - `sub`, `jti` are non-empty strings; `exp`, `iat` are integer NumericDates
+ *   - `sub`, `jti` are non-empty strings; `exp`, `iat` are NumericDates (RFC 7519 allows fractions)
  *   - `aud` is one accepted audience, as a string or a one-element array
  *   - `cnf` and `authorization_details` fail closed (no proof-of-possession support yet)
  *   - `exp` is in the future, `iat` and `nbf` are not, all within `clockSkewSeconds`
@@ -283,7 +283,8 @@ export function validateWagMapperResult(result: unknown): Result<WagClaimsMapper
  * mapped lifetime is the deployer's wish; this is the ceiling on it.
  *
  * Never below `minTtlSeconds`, the shortest lifetime storage can hold: a grant accepted within the
- * clock skew after its `exp` has no life left to add to.
+ * clock skew after its `exp` has no life left to add to. Whole seconds, rounded down, since a
+ * grant's `exp` may carry a fraction and storage takes none.
  */
 export function capWagAccessTokenTTL(input: {
   ttl: number;
@@ -291,7 +292,7 @@ export function capWagAccessTokenTTL(input: {
   now: number;
   minTtlSeconds: number;
 }): number {
-  const longest = input.assertionExp - input.now + WAG_MAX_ACCESS_TOKEN_OUTLIVES_GRANT_SECONDS;
+  const longest = Math.floor(input.assertionExp - input.now + WAG_MAX_ACCESS_TOKEN_OUTLIVES_GRANT_SECONDS);
   return Math.max(input.minTtlSeconds, Math.min(input.ttl, longest));
 }
 
@@ -336,8 +337,8 @@ function readRequiredString(claims: Record<string, unknown>, claim: string): Res
 
 function readNumericDate(claims: Record<string, unknown>, claim: string): Result<number, WagValidationError> {
   const value = claims[claim];
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0)
-    return err({ reason: 'invalid_claim', claim });
+  // A NumericDate is seconds since the epoch and may carry a fraction (RFC 7519 §2).
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return err({ reason: 'invalid_claim', claim });
   return ok(value);
 }
 

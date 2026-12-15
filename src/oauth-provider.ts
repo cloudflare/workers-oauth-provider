@@ -5065,8 +5065,9 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     const replay = await wagJtiStore.markUsed({
       issuer: wagReplayScope(registration.value),
       jti: claims.jti,
-      // The grant stays acceptable for the clock skew past `exp`, so its marker must too.
-      exp: claims.exp + clockSkewSeconds,
+      // The grant stays acceptable for the clock skew past `exp`, so its marker must too. Rounded
+      // up: `exp` may carry a fraction, and the marker's lifetime is whole seconds.
+      exp: Math.ceil(claims.exp + clockSkewSeconds),
       now: Math.floor(Date.now() / 1000),
       env,
     });
