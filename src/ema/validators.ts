@@ -29,14 +29,25 @@ import type {
  * Validate the JOSE header of an ID-JAG. Enforces the `typ=oauth-id-jag+jwt`
  * marker (RFC 8725 §3.11) and an `alg` within the AS's global allowlist.
  * Per-issuer `algorithms` is checked separately in `resolveTrustedIssuer`.
+ *
+ * `typ` is a media type, so it is compared case-insensitively and may carry the
+ * `application/` prefix that RFC 7515 §4.1.9 recommends omitting.
  */
 export function validateIdJagHeader(
   header: Record<string, unknown>,
   expectedTyp: string,
   supportedAlgs: ReadonlySet<EmaSupportedAlg>
 ): Result<ValidatedIdJagHeader, EmaValidationError> {
+  // No JOSE extension is implemented, so none may be marked critical, and RFC 7797 unencoded
+  // payloads would change what the signature covers.
+  if (header.crit !== undefined || header.b64 !== undefined) {
+    return err({ reason: 'assertion_malformed' });
+  }
+
   const typ = header.typ;
-  if (typeof typ !== 'string' || typ !== expectedTyp) {
+  const normalizedTyp = typeof typ === 'string' ? typ.toLowerCase() : undefined;
+  const expected = expectedTyp.toLowerCase();
+  if (normalizedTyp !== expected && normalizedTyp !== `application/${expected}`) {
     return err({ reason: 'invalid_typ', got: typ });
   }
 
@@ -45,10 +56,12 @@ export function validateIdJagHeader(
     return err({ reason: 'invalid_alg', got: alg });
   }
 
-  const kidRaw = header.kid;
-  const kid = typeof kidRaw === 'string' && kidRaw.length > 0 ? kidRaw : undefined;
+  const kid = header.kid;
+  if (kid !== undefined && (typeof kid !== 'string' || kid.length === 0)) {
+    return err({ reason: 'assertion_malformed' });
+  }
 
-  return ok({ typ, alg, kid });
+  return ok({ typ: typ as string, alg, kid });
 }
 
 // ─── Issuer trust ─────────────────────────────────────────────────────────────
@@ -165,7 +178,12 @@ interface ValidateClaimsInput {
   trustedIssuer: EmaTrustedIssuer;
   expectedAudience: string;
   clientId: string;
-  configuredResource: string;
+  /**
+   * The configured resource the token will be bound to, or a resolver called after the
+   * assertion's own claims (audience, client, time window, scope, resource URI syntax)
+   * have all passed.
+   */
+  configuredResource: string | ((claimResources: string[] | undefined) => string);
   now: number;
   clockSkewSeconds: number;
   maxAssertionLifetimeSeconds: number;
@@ -177,15 +195,19 @@ interface ValidateClaimsInput {
  * Enforces (in order):
  *   - presence + type of `iss`, `sub`, `aud`, `client_id`, `jti`, `exp`, `iat`
  *   - `aud` is the AS's expected audience, as a string or single-element array
+ *   - `iss` is not the expected audience (ID-JAG §9.3: never redeem a self-issued ID-JAG)
  *   - unsupported authorization-bearing claims fail closed
  *   - `client_id` matches the authenticated client
- *   - optional `resource` is a valid RFC 8707 URI and matches the AS's configured resource
- *   - the configured resource is used when `resource` is omitted
  *   - `exp` is in the future
  *   - `iat` is not more than `clockSkewSeconds` in the future
  *   - `nbf` (if present) is ≤ `now + clockSkewSeconds`
  *   - `exp - iat` does not exceed `maxAssertionLifetimeSeconds + clockSkewSeconds`
  *   - `scope` (if present) conforms to RFC 6749 §3.3 grammar
+ *   - optional `resource` is a valid RFC 8707 URI, or an array of them, one of which matches
+ *     the resource the token is for
+ *   - the configured resource is used when `resource` is omitted
+ *   - optional `tenant`, `aud_tenant`, `aud_sub`, `acr`, `amr`, `auth_time`, `sub_id` with
+ *     another type than `EmaIdJagClaims` declares are dropped and listed in `ignoredClaims`
  */
 export function validateIdJagClaims(input: ValidateClaimsInput): Result<ValidatedIdJag, EmaValidationError> {
   const { rawClaims, trustedIssuer, expectedAudience, clientId, configuredResource } = input;
@@ -214,9 +236,8 @@ export function validateIdJagClaims(input: ValidateClaimsInput): Result<Validate
   // The MCP EMA profile follows the core ID-JAG specification in making
   // `resource` optional. Keep tokens pinned to this provider's declared
   // resource when the IdP omits the claim; a present claim is still validated.
-  const resource =
-    rawClaims.resource === undefined ? ok(configuredResource) : readRequiredString(rawClaims, 'resource');
-  if (!resource.ok) return resource;
+  const claimResources = readIdJagResourceClaim(rawClaims);
+  if (!claimResources.ok) return claimResources;
 
   const claimClientId = readRequiredString(rawClaims, 'client_id');
   if (!claimClientId.ok) return claimClientId;
@@ -235,16 +256,14 @@ export function validateIdJagClaims(input: ValidateClaimsInput): Result<Validate
     return err({ reason: 'aud_mismatch', expected: expectedAudience, got: aud.value });
   }
 
+  // ID-JAG §9.3: an ID-JAG must cross a trust domain, so this server never redeems one it
+  // issued. A resolver that trusts this server's own issuer would otherwise allow it.
+  if (iss.value === expectedAudience) {
+    return err({ reason: 'self_issued', iss: iss.value });
+  }
+
   if (claimClientId.value !== clientId) {
     return err({ reason: 'client_id_mismatch', expected: clientId, got: claimClientId.value });
-  }
-
-  if (!validateResourceUri(resource.value)) {
-    return err({ reason: 'resource_invalid', resource: resource.value });
-  }
-
-  if (!resourceMatches(resource.value, configuredResource)) {
-    return err({ reason: 'resource_mismatch', expected: configuredResource, got: resource.value });
   }
 
   // RFC 7523 §3 rule 4: skew applies to `exp` too, otherwise sub-second
@@ -284,12 +303,38 @@ export function validateIdJagClaims(input: ValidateClaimsInput): Result<Validate
     assertionScopes = tokens;
   }
 
+  // Resource checks run after the assertion's own validity checks so an expired or
+  // wrong-audience assertion fails `invalid_grant` rather than `invalid_target`.
+  if (claimResources.value !== undefined) {
+    const invalid = claimResources.value.find((entry) => !validateResourceUri(entry));
+    if (invalid !== undefined) return err({ reason: 'resource_invalid', resource: invalid });
+  }
+
+  const targetResource =
+    typeof configuredResource === 'function' ? configuredResource(claimResources.value) : configuredResource;
+
+  let resource = targetResource;
+  if (claimResources.value !== undefined) {
+    const matched = claimResources.value.find((entry) => resourceMatches(entry, targetResource));
+    if (matched === undefined) {
+      const got = claimResources.value.length === 1 ? claimResources.value[0] : claimResources.value;
+      return err({ reason: 'resource_mismatch', expected: targetResource, got });
+    }
+    resource = matched;
+  }
+
+  // A malformed optional claim was never checked before it was typed, so it doesn't fail the
+  // assertion. It is dropped, so `mapClaims` can trust the declared types, and reported.
+  const ignoredClaims = findMalformedIdentityClaims(rawClaims);
+  const passedThrough = { ...rawClaims };
+  for (const claim of ignoredClaims) delete passedThrough[claim];
+
   const claims: EmaIdJagClaims = {
-    ...rawClaims,
+    ...passedThrough,
     iss: iss.value,
     sub: sub.value,
     aud: aud.value,
-    resource: resource.value,
+    resource,
     client_id: claimClientId.value,
     jti: jti.value,
     exp: exp.value,
@@ -297,7 +342,62 @@ export function validateIdJagClaims(input: ValidateClaimsInput): Result<Validate
     scope,
   };
 
-  return ok({ claims, resource: resource.value, assertionScopes });
+  return ok({ claims, resource, configuredResource: targetResource, assertionScopes, ignoredClaims });
+}
+
+/**
+ * Read the optional ID-JAG `resource` claim: one resource URI, or a non-empty array of them
+ * (ID-JAG §3.1). `undefined` when the claim is absent. Only the shape is checked here;
+ * `validateIdJagClaims` checks each entry is an RFC 8707 URI.
+ */
+function readIdJagResourceClaim(claims: Record<string, unknown>): Result<string[] | undefined, EmaValidationError> {
+  const value = claims.resource;
+  if (value === undefined) return ok(undefined);
+  const entries = typeof value === 'string' ? [value] : value;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return err({ reason: 'invalid_claim', claim: 'resource' });
+  }
+  for (const entry of entries) {
+    if (typeof entry !== 'string' || entry.length === 0) {
+      return err({ reason: 'invalid_claim', claim: 'resource' });
+    }
+  }
+  return ok(entries as string[]);
+}
+
+/**
+ * The optional identity claims typed on `EmaIdJagClaims` that are present with another type,
+ * such as an `amr` string instead of an array.
+ */
+function findMalformedIdentityClaims(claims: Record<string, unknown>): string[] {
+  const malformed: string[] = [];
+  for (const claim of ['tenant', 'aud_tenant', 'aud_sub', 'acr'] as const) {
+    const value = claims[claim];
+    if (value !== undefined && (typeof value !== 'string' || value.length === 0)) malformed.push(claim);
+  }
+
+  const amr = claims.amr;
+  if (amr !== undefined && !(Array.isArray(amr) && amr.every((method) => typeof method === 'string'))) {
+    malformed.push('amr');
+  }
+
+  if (claims.auth_time !== undefined && !readNumericDateClaim(claims, 'auth_time').ok) {
+    malformed.push('auth_time');
+  }
+
+  // RFC 9493 §3: a subject identifier is a JSON object with a string `format` member.
+  const subId = claims.sub_id;
+  if (
+    subId !== undefined &&
+    (typeof subId !== 'object' ||
+      subId === null ||
+      Array.isArray(subId) ||
+      typeof (subId as { format?: unknown }).format !== 'string')
+  ) {
+    malformed.push('sub_id');
+  }
+
+  return malformed;
 }
 
 // ─── Scope parameter parsing ──────────────────────────────────────────────────
@@ -395,6 +495,8 @@ interface ComputeTtlInput {
   assertionExp: number;
   mapperTtl: number | undefined;
   now: number;
+  /** The clock skew `validateIdJagClaims` allowed past `exp`, so both checks agree. */
+  clockSkewSeconds: number;
   /**
    * Minimum storable token lifetime. Cloudflare KV rejects token writes whose
    * expiration is less than 60 seconds away, so a resolved TTL below this would
@@ -411,9 +513,9 @@ interface ComputeTtlInput {
  * TOCTOU window between claim validation and token mint.
  */
 export function computeEmaAccessTokenTTL(input: ComputeTtlInput): Result<number, EmaValidationError> {
-  const { configuredDefaultSeconds, assertionExp, mapperTtl, now, minTtlSeconds } = input;
+  const { configuredDefaultSeconds, assertionExp, mapperTtl, now, clockSkewSeconds, minTtlSeconds } = input;
 
-  if (assertionExp - now <= 0) {
+  if (assertionExp + clockSkewSeconds <= now) {
     return err({ reason: 'assertion_expired_after_processing' });
   }
 

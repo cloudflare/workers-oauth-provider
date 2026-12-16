@@ -6,7 +6,10 @@
  * `EmaOptions`.
  */
 
-/** JWT `typ` header value required for ID-JAG assertions (RFC 8725 §3.11). */
+/**
+ * JWT `typ` header value required for ID-JAG assertions (RFC 8725 §3.11). Compared
+ * case-insensitively, with or without the `application/` prefix (RFC 7515 §4.1.9).
+ */
 export const EMA_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
 
 /**
@@ -18,8 +21,14 @@ export const EMA_ID_JAG_GRANT_PROFILE = 'urn:ietf:params:oauth:grant-profile:id-
 /** Maximum compact JWT assertion size accepted at the token endpoint. */
 export const EMA_MAX_JWT_BYTES = 16 * 1024;
 
-/** Maximum JWKS response size accepted from a trusted enterprise IdP. */
-export const EMA_JWKS_MAX_SIZE_BYTES = 64 * 1024;
+/**
+ * Maximum JWKS response size accepted from a trusted enterprise IdP. Sized for an IdP that
+ * publishes ML-DSA keys (an ML-DSA-87 public JWK is about 3.5 KB) next to its classical ones.
+ */
+export const EMA_JWKS_MAX_SIZE_BYTES = 128 * 1024;
+
+/** Most trusted-issuer JWKS kept in the per-isolate cache. The oldest entry is evicted past it. */
+export const EMA_JWKS_CACHE_MAX_ENTRIES = 256;
 
 /** Request timeout for JWKS fetches. */
 export const EMA_JWKS_FETCH_TIMEOUT_MS = 10_000;
@@ -46,7 +55,21 @@ export const EMA_JTI_MIN_TTL_SECONDS = 60;
 /** Default JWT signing algorithm assumed for a trusted issuer. */
 export const EMA_DEFAULT_JWT_ALGORITHM = 'RS256';
 
-/** JWT signing algorithms supported by the built-in WebCrypto verifier. */
-export const EMA_SUPPORTED_JWT_ALGORITHMS = new Set(['RS256', 'ES256'] as const);
+/**
+ * ML-DSA (FIPS 204) JWS algorithms from RFC 9964. Workers verifies them only with the
+ * `webcrypto_modern_algorithms` compatibility flag; availability is detected per request.
+ */
+export const EMA_ML_DSA_JWT_ALGORITHMS = ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'] as const;
 
-export type EmaSupportedAlg = 'RS256' | 'ES256';
+/** JWT signing algorithms supported by the built-in WebCrypto verifier. */
+export const EMA_SUPPORTED_JWT_ALGORITHMS = new Set([
+  'RS256',
+  'RS384',
+  'RS512',
+  'PS256',
+  'ES256',
+  'ES384',
+  ...EMA_ML_DSA_JWT_ALGORITHMS,
+] as const);
+
+export type EmaSupportedAlg = typeof EMA_SUPPORTED_JWT_ALGORITHMS extends Set<infer Alg> ? Alg : never;

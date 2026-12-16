@@ -5,9 +5,15 @@
  * WebCrypto call. Both operate over an already-fetched JWKS.
  */
 
-import { type EmaSupportedAlg } from './constants';
+import { EMA_ML_DSA_JWT_ALGORITHMS, type EmaSupportedAlg } from './constants';
 import { err, ok, type EmaValidationError, type Result } from './result';
 import type { JsonWebKeySet, OAuthJsonWebKey } from './types';
+
+type MlDsaAlg = (typeof EMA_ML_DSA_JWT_ALGORITHMS)[number];
+
+function isMlDsaAlg(alg: string): alg is MlDsaAlg {
+  return (EMA_ML_DSA_JWT_ALGORITHMS as readonly string[]).includes(alg);
+}
 
 /**
  * Pick a signing key from a JWKS that matches the assertion header.
@@ -16,8 +22,8 @@ import type { JsonWebKeySet, OAuthJsonWebKey } from './types';
  *   - `kid` (if the assertion header carries one)
  *   - JWK `use === 'sig'` (when present)
  *   - JWK `key_ops` containing `verify` (when present)
- *   - JWK `alg` matching (when present)
- *   - `kty` compatible with the requested `alg`
+ *   - JWK `alg` matching (when present; required for ML-DSA)
+ *   - `kty` and, for EC, `crv` compatible with the requested `alg`
  *
  * If the assertion has a `kid`, the first matching key wins. Without a `kid`,
  * we only return a key if exactly one candidate matches — otherwise the
@@ -34,9 +40,7 @@ export function selectJwk(
     if (key.alg && key.alg !== alg) return false;
     if (key.use && key.use !== 'sig') return false;
     if (Array.isArray(key.key_ops) && !key.key_ops.includes('verify')) return false;
-    if (alg.startsWith('RS') && key.kty !== 'RSA') return false;
-    if (alg.startsWith('ES') && key.kty !== 'EC') return false;
-    return true;
+    return isKeyTypeCompatible(key, alg);
   });
 
   if (kid) {
@@ -50,6 +54,50 @@ export function selectJwk(
   }
 
   return ok(matching[0]);
+}
+
+function isKeyTypeCompatible(key: OAuthJsonWebKey, alg: EmaSupportedAlg): boolean {
+  switch (alg) {
+    case 'RS256':
+    case 'RS384':
+    case 'RS512':
+    case 'PS256':
+      return key.kty === 'RSA';
+    case 'ES256':
+      return key.kty === 'EC' && key.crv === 'P-256';
+    case 'ES384':
+      return key.kty === 'EC' && key.crv === 'P-384';
+    case 'ML-DSA-44':
+    case 'ML-DSA-65':
+    case 'ML-DSA-87':
+      // RFC 9964 §3: an AKP key requires `alg` and `pub`, and a public key must not carry `priv`.
+      return (
+        key.kty === 'AKP' &&
+        key.alg === alg &&
+        typeof key.pub === 'string' &&
+        key.pub.length > 0 &&
+        key.priv === undefined
+      );
+  }
+}
+
+/**
+ * Whether this runtime can verify `alg`. The classical algorithms are always available. ML-DSA
+ * needs `SubtleCrypto.supports()` to report it, which on Workers takes the
+ * `webcrypto_modern_algorithms` compatibility flag.
+ */
+export function isJwtAlgorithmAvailable(alg: EmaSupportedAlg): boolean {
+  if (!isMlDsaAlg(alg)) return true;
+  // Not yet in the Workers types, and absent at runtime without the flag.
+  const subtleCrypto = (
+    globalThis as { SubtleCrypto?: { supports?: (operation: string, algorithm: string) => boolean } }
+  ).SubtleCrypto;
+  if (typeof subtleCrypto?.supports !== 'function') return false;
+  try {
+    return subtleCrypto.supports('verify', alg) === true;
+  } catch {
+    return false;
+  }
 }
 
 interface VerifyInput {
@@ -79,21 +127,37 @@ export async function verifyIdJagSignature(input: VerifyInput): Promise<boolean>
 /**
  * Gets WebCrypto import and verify parameters for supported JOSE algorithms.
  */
-function getJwtCryptoAlgorithms(alg: string): {
+function getJwtCryptoAlgorithms(alg: EmaSupportedAlg): {
   importAlgorithm: Parameters<SubtleCrypto['importKey']>[2];
   verifyAlgorithm: Parameters<SubtleCrypto['verify']>[0];
 } {
-  if (alg === 'RS256') {
-    const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
-    return { importAlgorithm: algorithm, verifyAlgorithm: algorithm };
+  switch (alg) {
+    case 'RS256':
+    case 'RS384':
+    case 'RS512': {
+      const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: `SHA-${alg.slice(2)}` };
+      return { importAlgorithm: algorithm, verifyAlgorithm: algorithm };
+    }
+    case 'PS256':
+      // RFC 7518 §3.5: MGF1 with the same hash, and a salt as long as the hash output.
+      return {
+        importAlgorithm: { name: 'RSA-PSS', hash: 'SHA-256' },
+        verifyAlgorithm: { name: 'RSA-PSS', saltLength: 32 },
+      };
+    case 'ES256':
+      return {
+        importAlgorithm: { name: 'ECDSA', namedCurve: 'P-256' },
+        verifyAlgorithm: { name: 'ECDSA', hash: 'SHA-256' },
+      };
+    case 'ES384':
+      return {
+        importAlgorithm: { name: 'ECDSA', namedCurve: 'P-384' },
+        verifyAlgorithm: { name: 'ECDSA', hash: 'SHA-384' },
+      };
+    case 'ML-DSA-44':
+    case 'ML-DSA-65':
+    case 'ML-DSA-87':
+      // The WebCrypto name is the JOSE name. RFC 9964 §5 requires an empty context, the default.
+      return { importAlgorithm: { name: alg }, verifyAlgorithm: { name: alg } };
   }
-
-  if (alg === 'ES256') {
-    return {
-      importAlgorithm: { name: 'ECDSA', namedCurve: 'P-256' },
-      verifyAlgorithm: { name: 'ECDSA', hash: 'SHA-256' },
-    };
-  }
-
-  throw new Error(`Unsupported JWT alg: ${alg}`);
 }
