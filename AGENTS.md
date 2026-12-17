@@ -41,7 +41,8 @@ workers-oauth-provider/
 │   ├── oauth-error.ts         # OAuthError: what callbacks and validators throw
 │   ├── oauth-consent.ts       # Consent and upstream sign-in transactions (MCP confused-deputy MUSTs)
 │   ├── client-assertion.ts    # private_key_jwt client assertions for CIMD clients (reuses src/ema/)
-│   └── ema/                   # Enterprise-Managed Authorization pipeline
+│   ├── ema/                   # Enterprise-Managed Authorization pipeline
+│   └── wag/                   # Workload Authorization Grant pipeline (reuses src/ema/)
 ├── tests/
 │   ├── oauth-provider.test.ts # Comprehensive provider integration suite
 │   ├── oauth-capabilities.test.ts # Pure capability policy tests
@@ -50,7 +51,8 @@ workers-oauth-provider/
 │   └── mocks/
 │       └── cloudflare-workers.ts
 ├── examples/                  # Runnable Workers, typechecked and e2e-tested in workerd
-│   └── split-workers/         # The README quick start in full, e2e-tested
+│   ├── split-workers/         # The README quick start in full, e2e-tested
+│   └── workload-agents/       # A Workers AI agent, its platform (a Workload Identity Provider rooted in oidc_tokens), people through Access, an Access bridge, e2e-tested
 ├── conformance/               # Black-box MCP authorization conformance matrix
 │   ├── README.md              # Scope, revision coverage, and traceability
 │   ├── shared.ts              # Typed Worker RPC contract and fixture constants
@@ -72,7 +74,7 @@ workers-oauth-provider/
 └── README.md                  # Usage documentation
 ```
 
-**Audit-oriented architecture:** Request orchestration and storage-backed OAuth behavior remain in `src/oauth-provider.ts`. Typed OAuth client metadata parsing plus CIMD fetching and resolution live in `src/oauth-client-metadata.ts`; pure authorization-server/client capability policy lives in `src/oauth-capabilities.ts`. Consent pages and third-party sign-in transactions (the MCP confused-deputy protections: `__Host-` browser binding, single-use state, signed remembered approvals) live in `src/oauth-consent.ts`. The experimental Enterprise-Managed Authorization validation pipeline is isolated in `src/ema/` so its JWT and trust-boundary code can be reviewed independently.
+**Audit-oriented architecture:** Request orchestration and storage-backed OAuth behavior remain in `src/oauth-provider.ts`. Typed OAuth client metadata parsing plus CIMD fetching and resolution live in `src/oauth-client-metadata.ts`; pure authorization-server/client capability policy lives in `src/oauth-capabilities.ts`. Consent pages and third-party sign-in transactions (the MCP confused-deputy protections: `__Host-` browser binding, single-use state, signed remembered approvals) live in `src/oauth-consent.ts`. The experimental Enterprise-Managed Authorization validation pipeline is isolated in `src/ema/` so its JWT and trust-boundary code can be reviewed independently; the experimental Workload Authorization Grant pipeline in `src/wag/` reuses its parser, signature check, JWKS cache and replay marker, and adds only what differs (registration matching, issuer discovery, claims).
 
 ## Setup
 
@@ -250,6 +252,7 @@ This library implements multiple OAuth/security RFCs. When making changes, maint
 - OAuth 2.0 Authorization Server Issuer Identification (RFC 9207)
 - OAuth 2.0 Protected Resource Metadata (RFC 9728)
 - Client ID Metadata Documents (draft spec)
+- Workload Authorization Grant (draft-carleton-workload-authz-grant, experimental)
 - OpenID Connect RP Metadata Choices 1.0
 
 ### Generated files

@@ -12,15 +12,16 @@ The system implements end-to-end encryption for sensitive application-specific p
 
 All keys in the KV namespace follow a consistent pattern to make them easily identifiable:
 
-| Prefix                  | Purpose                                      | Example                      |
-| ----------------------- | -------------------------------------------- | ---------------------------- |
-| `client:`               | Client registration data                     | `client:abc123`              |
-| `grant:{userId}:`       | Authorization grant data                     | `grant:user123:xyz789`       |
-| `token:`                | Access and refresh tokens                    | `token:ghi789`               |
-| `transaction:`          | Consent and upstream sign-in transactions    | `transaction:5e88…`          |
-| `enterprise-jti:`       | Used ID-JAG assertion identifiers            | `enterprise-jti:9f2c…`       |
-| `client-assertion-jti:` | Used `private_key_jwt` assertion identifiers | `client-assertion-jti:4b1a…` |
-| `cimd:v2:`              | Last-good Client ID Metadata Documents       | `cimd:v2:7d3e…`              |
+| Prefix                  | Purpose                                       | Example                      |
+| ----------------------- | --------------------------------------------- | ---------------------------- |
+| `client:`               | Client registration data                      | `client:abc123`              |
+| `grant:{userId}:`       | Authorization grant data                      | `grant:user123:xyz789`       |
+| `token:`                | Access and refresh tokens                     | `token:ghi789`               |
+| `transaction:`          | Consent and upstream sign-in transactions     | `transaction:5e88…`          |
+| `enterprise-jti:`       | Used ID-JAG assertion identifiers             | `enterprise-jti:9f2c…`       |
+| `client-assertion-jti:` | Used `private_key_jwt` assertion identifiers  | `client-assertion-jti:4b1a…` |
+| `wag-jti:`              | Used Workload Authorization Grant identifiers | `wag-jti:7d0e…`              |
+| `cimd:v2:`              | Last-good Client ID Metadata Documents        | `cimd:v2:7d3e…`              |
 
 ## Data Structures
 
@@ -220,9 +221,9 @@ The browser holds a matching `__Host-` binding cookie per transaction, named `{p
 
 ### Assertion replay markers
 
-Markers that make a signed assertion single-use: an enterprise-managed authorization ID-JAG, or a Client ID Metadata Document client's `private_key_jwt` client assertion.
+Markers that make a signed assertion single-use: an enterprise-managed authorization ID-JAG, a Workload Authorization Grant, or a Client ID Metadata Document client's `private_key_jwt` client assertion.
 
-**Key format:** `enterprise-jti:{sha256(iss + "\n" + jti)}` for an ID-JAG, and `client-assertion-jti:{sha256(client_id + "\n" + jti)}` for a client assertion.
+**Key format:** `enterprise-jti:{sha256(iss + "\n" + jti)}` for an ID-JAG, `wag-jti:{sha256(iss [+ "\n" + tenant_claim + "=" + tenant] + "\n" + jti)}` for a Workload Authorization Grant (the tenant part only when its registration names a tenant claim), and `client-assertion-jti:{sha256(client_id + "\n" + jti)}` for a client assertion.
 
 **Value:** `1`. An assertion is refused while its marker exists.
 

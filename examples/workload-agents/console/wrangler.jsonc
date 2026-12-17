@@ -1,0 +1,44 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "wag-console",
+  "main": "index.ts",
+  "compatibility_date": "2026-07-29",
+  "workers_dev": false,
+  "routes": [{ "pattern": "console.example.com", "custom_domain": true }],
+  // The page is bundled as text.
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  "vars": {
+    // A self-hosted Access application on console.example.com; people sign in there.
+    "ACCESS_TEAM_DOMAIN": "https://<your-team>.cloudflareaccess.com",
+    "ACCESS_AUD": "<your Access application's AUD tag>",
+    // The agents the console offers: `worker` names the Service Binding to the Worker that runs each,
+    // and `issuer` and `subject` are what its grants carry (the platform, and the name the platform
+    // gives the agent). `role` says what the agent is for; the page shows what it may do from the
+    // live policy.
+    "AGENTS": [
+      {
+        "name": "release-bot",
+        "label": "release-bot",
+        "role": "Ships releases",
+        "issuer": "https://platform.example.com",
+        "subject": "https://platform.example.com/agents/release-bot",
+        "worker": "RELEASE_BOT",
+      },
+      {
+        "name": "triage-bot",
+        "label": "triage-bot",
+        "role": "Sorts issues",
+        "issuer": "https://platform.example.com",
+        "subject": "https://platform.example.com/agents/triage-bot",
+        "worker": "TRIAGE_BOT",
+      },
+    ],
+    "LINKS": {},
+  },
+  "services": [
+    { "binding": "RELEASE_BOT", "service": "wag-release-bot" },
+    { "binding": "TRIAGE_BOT", "service": "wag-triage-bot" },
+    { "binding": "POLICY_ADMIN", "service": "wag-auth-server", "entrypoint": "PolicyAdmin" },
+    { "binding": "CALL_LOG", "service": "wag-mcp-server", "entrypoint": "CallLogReader" },
+  ],
+}

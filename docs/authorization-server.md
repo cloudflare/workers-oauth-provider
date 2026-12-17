@@ -230,6 +230,7 @@ The existing `OAuthProvider` combined configuration uses these options:
 | `tokenExchangeCallback`            | Update props, scopes, or lifetimes during token exchange                    | None                                     |
 | `resolveExternalToken`             | Validate external bearer credentials (advanced)                             | None                                     |
 | `enterpriseManagedAuthorization`   | Enable experimental ID-JAG grant support                                    | Disabled                                 |
+| `workloadAuthorizationGrant`       | Enable experimental Workload Authorization Grant support                    | Disabled                                 |
 | `onError`                          | Observe or replace OAuth error responses; `internal` names the failed check | Logs a warning                           |
 
 The functional role API adds these surfaces without removing `OAuthProvider`:

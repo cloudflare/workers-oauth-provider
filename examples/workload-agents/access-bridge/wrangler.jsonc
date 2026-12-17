@@ -1,0 +1,24 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "wag-access-bridge",
+  "main": "index.ts",
+  "compatibility_date": "2026-07-29",
+  "workers_dev": false,
+  "routes": [{ "pattern": "bridge.example.com", "custom_domain": true }],
+  "vars": {
+    "RESOURCE": "https://bridge.example.com/mcp",
+    "AUTH_ISSUER": "https://auth.example.com",
+    // The Access-protected MCP endpoint, for example an MCP server portal.
+    "UPSTREAM_URL": "https://portal.example.com/mcp",
+    // Upstream tools each caller may call. An agent is named by issuer and subject, a person by
+    // email; a rule naming neither is for everyone else. A caller no rule covers may call nothing.
+    //   { "issuer": "https://oidc.cloudflare.com/accounts/<id>", "subject": "worker:<id>", "tools": ["search"] }
+    //   { "email": "ada@example.com", "tools": ["search", "update"] }
+    "TOOL_RULES": [{ "tools": ["whoami"] }],
+  },
+  // ACCESS_CLIENT_ID and ACCESS_CLIENT_SECRET are secrets: an Access service token that the upstream's
+  // Access application admits with a Service Auth policy.
+  "services": [{ "binding": "AUTH_SERVER", "service": "wag-auth-server" }],
+  // Builds against this repository's source. Delete this in your own project.
+  "alias": { "@cloudflare/workers-oauth-provider": "../../../src/oauth-provider.ts" },
+}

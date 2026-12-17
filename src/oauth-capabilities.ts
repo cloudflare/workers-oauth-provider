@@ -139,6 +139,8 @@ interface ClientMetadataCapabilities {
 export function buildOAuthServerCapabilities(options: {
   allowTokenExchangeGrant: boolean;
   enterpriseManagedAuthorization: boolean;
+  /** Workload Authorization Grant; also served by the jwt-bearer grant type. */
+  workloadAuthorizationGrant?: boolean;
   allowPrivateUseRedirectUris: boolean;
 }): OAuthServerCapabilities {
   return {
@@ -146,7 +148,9 @@ export function buildOAuthServerCapabilities(options: {
       'authorization_code',
       'refresh_token',
       ...(options.allowTokenExchangeGrant ? ['urn:ietf:params:oauth:grant-type:token-exchange'] : []),
-      ...(options.enterpriseManagedAuthorization ? ['urn:ietf:params:oauth:grant-type:jwt-bearer'] : []),
+      ...(options.enterpriseManagedAuthorization || options.workloadAuthorizationGrant
+        ? ['urn:ietf:params:oauth:grant-type:jwt-bearer']
+        : []),
     ],
     responseTypes: ['code'],
     tokenEndpointAuthMethods: ['client_secret_basic', 'client_secret_post', 'none'],

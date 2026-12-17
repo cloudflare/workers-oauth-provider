@@ -1,0 +1,1052 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WAG live · Agents with their own identity</title>
+    <style>
+      :root {
+        --bg: #0b0b0c;
+        --surface: #141416;
+        --surface-2: #1b1b1e;
+        --line: rgba(255, 255, 255, 0.08);
+        --line-strong: rgba(255, 255, 255, 0.15);
+        --text: #ededed;
+        --muted: #8b8b90;
+        --faint: #5a5a60;
+        --accent: #f6821f;
+        --accent-soft: rgba(246, 130, 31, 0.14);
+        --ok: #3fb950;
+        --ok-soft: rgba(63, 185, 80, 0.14);
+        --bad: #f2564d;
+        --bad-soft: rgba(242, 86, 77, 0.14);
+        --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+        --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
+        --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.5 var(--sans);
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        min-height: 100vh;
+        background: radial-gradient(1100px 500px at 90% -10%, rgba(246, 130, 31, 0.06), transparent 60%), var(--bg);
+      }
+      button {
+        font: inherit;
+        color: inherit;
+      }
+      .mono {
+        font-family: var(--mono);
+      }
+
+      header.top {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 24px;
+        max-width: 1480px;
+        margin: 0 auto;
+        padding: 28px 28px 14px;
+      }
+      .kicker {
+        font: 600 12px/1 var(--sans);
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+      h1 {
+        margin: 10px 0 0;
+        font-size: 30px;
+        line-height: 1.1;
+        letter-spacing: -0.02em;
+        font-weight: 650;
+      }
+      .me {
+        font-size: 13px;
+        color: var(--muted);
+        text-align: right;
+      }
+      .me b {
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      .rail {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        gap: 8px;
+        max-width: 1480px;
+        margin: 0 auto;
+        padding: 0 28px 18px;
+      }
+      .rail .item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 34px;
+        padding: 0 10px;
+        border-radius: 9px;
+        border: 1px solid var(--line);
+        color: var(--faint);
+        font: 600 12.5px/1.15 var(--sans);
+        transition:
+          color 200ms ease,
+          background-color 200ms ease,
+          border-color 200ms ease;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .rail .n {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 1px solid currentColor;
+        display: grid;
+        place-items: center;
+        font-size: 10px;
+        flex: none;
+      }
+      .rail .item.seen {
+        color: var(--muted);
+      }
+      .rail .item.now {
+        color: #1a0e03;
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+      .rail .item.now .n {
+        border-color: #1a0e03;
+      }
+
+      main.grid {
+        display: grid;
+        grid-template-columns: 320px minmax(0, 1fr) 340px;
+        gap: 20px;
+        max-width: 1480px;
+        margin: 0 auto;
+        padding: 0 28px 28px;
+        align-items: start;
+      }
+      @media (max-width: 1180px) {
+        .rail {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+        main.grid {
+          grid-template-columns: 300px minmax(0, 1fr);
+        }
+        .col.right {
+          grid-column: 1 / -1;
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 20px;
+        }
+      }
+      @media (max-width: 760px) {
+        main.grid {
+          grid-template-columns: 1fr;
+        }
+        .col.right {
+          grid-template-columns: 1fr;
+        }
+        .rail {
+          grid-template-columns: repeat(4, 1fr);
+        }
+      }
+      .col {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        min-width: 0;
+      }
+      .panel {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 18px;
+      }
+      h2 {
+        margin: 0 0 12px;
+        font: 600 12px/1 var(--sans);
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .hint {
+        margin: -4px 0 12px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .label {
+        display: block;
+        margin: 14px 0 6px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      /* Agent picker */
+      .agents {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .agent {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 2px 10px;
+        text-align: left;
+        padding: 11px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--surface-2);
+        cursor: pointer;
+        transition:
+          border-color 150ms ease,
+          background-color 150ms ease,
+          transform 100ms var(--ease-out);
+      }
+      .agent:active {
+        transform: scale(0.98);
+      }
+      .agent[aria-checked='true'] {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .agent .name {
+        font-weight: 620;
+      }
+      .agent .role {
+        grid-column: 1;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      .agent .level {
+        grid-row: 1 / span 2;
+        grid-column: 2;
+        align-self: center;
+      }
+
+      textarea {
+        width: 100%;
+        resize: vertical;
+        min-height: 76px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--line-strong);
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.45 var(--sans);
+      }
+      textarea:focus-visible,
+      button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .presets {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 8px 0 14px;
+      }
+      .preset {
+        font-size: 12.5px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+        transition:
+          color 150ms ease,
+          border-color 150ms ease;
+      }
+      @media (hover: hover) and (pointer: fine) {
+        .preset:hover {
+          color: var(--text);
+          border-color: var(--line-strong);
+        }
+        .ghost:hover {
+          border-color: var(--line-strong);
+          background: var(--surface-2);
+        }
+      }
+
+      .primary {
+        width: 100%;
+        height: 42px;
+        border: 0;
+        border-radius: 10px;
+        background: var(--accent);
+        color: #1a0e03;
+        font-weight: 650;
+        cursor: pointer;
+        transition:
+          transform 100ms var(--ease-out),
+          opacity 150ms ease;
+      }
+      .primary:active {
+        transform: scale(0.97);
+      }
+      .primary:disabled,
+      .ghost:disabled {
+        opacity: 0.45;
+        cursor: default;
+        transform: none;
+      }
+      .ghost {
+        display: block;
+        width: 100%;
+        text-align: left;
+        padding: 10px 12px;
+        margin-top: 8px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: transparent;
+        cursor: pointer;
+        transition:
+          transform 100ms var(--ease-out),
+          background-color 150ms ease,
+          border-color 150ms ease;
+      }
+      .ghost:active {
+        transform: scale(0.98);
+      }
+      .ghost .sub {
+        display: block;
+        font-size: 12.5px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        height: 22px;
+        padding: 0 9px;
+        border-radius: 999px;
+        font: 600 11.5px/1 var(--sans);
+        white-space: nowrap;
+      }
+      .pill.write {
+        color: var(--ok);
+        background: var(--ok-soft);
+      }
+      .pill.read {
+        color: #9ec5ff;
+        background: rgba(110, 168, 254, 0.14);
+      }
+      .pill.blocked,
+      .pill.refused {
+        color: var(--bad);
+        background: var(--bad-soft);
+      }
+      .pill.ok {
+        color: var(--ok);
+        background: var(--ok-soft);
+      }
+
+      /* Trace */
+      .trace-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+      }
+      .status {
+        font: 500 12.5px/1 var(--mono);
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .status.running::before {
+        content: '';
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--accent);
+        margin-right: 8px;
+        vertical-align: 0;
+        animation: pulse 1.2s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.25;
+        }
+      }
+      ol.steps {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .empty {
+        padding: 48px 24px;
+        text-align: center;
+        color: var(--muted);
+        border: 1px dashed var(--line-strong);
+        border-radius: 14px;
+      }
+      .empty b {
+        color: var(--text);
+      }
+      .step {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px 16px;
+        animation: enter 280ms var(--ease-out) both;
+      }
+      .step.bad {
+        border-color: rgba(242, 86, 77, 0.45);
+      }
+      .step.answer {
+        border-color: rgba(246, 130, 31, 0.5);
+      }
+      @keyframes enter {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
+      }
+      .step-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--accent);
+      }
+      .step.bad .dot {
+        background: var(--bad);
+      }
+      .step.note .dot {
+        background: var(--faint);
+      }
+      .step-title {
+        font-weight: 620;
+        flex: 1;
+        min-width: 0;
+      }
+      .chips {
+        display: flex;
+        gap: 4px;
+      }
+      .chip {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: var(--accent-soft);
+        color: #ffd2ad;
+        display: grid;
+        place-items: center;
+        font: 700 10.5px/1 var(--sans);
+      }
+      .step.bad .chip {
+        background: var(--bad-soft);
+        color: #ffb4ae;
+      }
+      .at {
+        font: 12px/1 var(--mono);
+        color: var(--faint);
+        font-variant-numeric: tabular-nums;
+      }
+      .kv {
+        display: grid;
+        grid-template-columns: 128px minmax(0, 1fr);
+        gap: 4px 14px;
+        margin: 10px 0 0 19px;
+        font-size: 13.5px;
+      }
+      .kv .k {
+        color: var(--muted);
+      }
+      .kv .v {
+        font-family: var(--mono);
+        font-size: 12.5px;
+        overflow-wrap: anywhere;
+        color: #d4d4d8;
+      }
+      .kv .v.hl {
+        color: #fff;
+        background: var(--accent-soft);
+        border-radius: 5px;
+        padding: 0 6px;
+        margin-left: -6px;
+      }
+      .step.bad .kv .v.hl {
+        background: var(--bad-soft);
+      }
+      .quote {
+        margin: 10px 0 0 19px;
+        font-size: 16px;
+        line-height: 1.5;
+      }
+      details.raw {
+        margin: 10px 0 0 19px;
+      }
+      details.raw summary {
+        cursor: pointer;
+        font-size: 12.5px;
+        color: var(--faint);
+        list-style: none;
+      }
+      details.raw summary::-webkit-details-marker {
+        display: none;
+      }
+      details.raw summary::before {
+        content: '▸ ';
+      }
+      details.raw[open] summary::before {
+        content: '▾ ';
+      }
+      details.raw pre {
+        margin: 8px 0 0;
+        padding: 12px;
+        border-radius: 10px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        font: 12px/1.55 var(--mono);
+        color: #c9c9cf;
+        overflow: auto;
+        max-height: 320px;
+      }
+
+      /* Policy */
+      .policy-row {
+        padding: 12px 0;
+        border-top: 1px solid var(--line);
+      }
+      .policy-row:first-child {
+        border-top: 0;
+        padding-top: 0;
+      }
+      .policy-top {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .policy-name {
+        font-weight: 620;
+      }
+      .override {
+        font-size: 11.5px;
+        color: var(--accent);
+      }
+      .reset {
+        font-size: 11.5px;
+        color: var(--muted);
+        background: none;
+        border: 0;
+        padding: 0;
+        cursor: pointer;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .subject {
+        display: block;
+        margin: 2px 0 8px;
+        font: 11.5px/1.4 var(--mono);
+        color: var(--faint);
+        overflow-wrap: anywhere;
+      }
+      .seg {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        padding: 3px;
+        border-radius: 10px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+      }
+      .seg button {
+        height: 28px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        transition:
+          background-color 150ms ease,
+          color 150ms ease;
+      }
+      .seg button[aria-pressed='true'].write {
+        background: var(--ok-soft);
+        color: var(--ok);
+      }
+      .seg button[aria-pressed='true'].read {
+        background: rgba(110, 168, 254, 0.14);
+        color: #9ec5ff;
+      }
+      .seg button[aria-pressed='true'].blocked {
+        background: var(--bad-soft);
+        color: var(--bad);
+      }
+
+      /* Call log */
+      ol.calls {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        font-size: 13px;
+      }
+      ol.calls li {
+        display: grid;
+        grid-template-columns: 62px minmax(0, 1fr) auto;
+        gap: 10px;
+        align-items: center;
+        padding: 8px 0;
+        border-top: 1px solid var(--line);
+      }
+      ol.calls li:first-child {
+        border-top: 0;
+      }
+      ol.calls .t {
+        font: 12px/1 var(--mono);
+        color: var(--faint);
+        font-variant-numeric: tabular-nums;
+      }
+      ol.calls .who {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      ol.calls .tool {
+        font: 12px/1 var(--mono);
+        color: var(--muted);
+      }
+      ol.calls li.fresh {
+        animation: enter 280ms var(--ease-out) both;
+      }
+      .calls-empty {
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      footer {
+        max-width: 1480px;
+        margin: 0 auto;
+        padding: 4px 28px 36px;
+        font-size: 12.5px;
+        line-height: 1.55;
+        color: var(--faint);
+      }
+      footer .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 18px;
+        margin-top: 6px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition-duration: 0ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <span class="kicker">Workload Authorization Grants · live on Cloudflare</span>
+        <h1>Agents with their own identity</h1>
+      </div>
+      <div class="me" id="me"></div>
+    </header>
+    <nav class="rail" id="rail" aria-label="The seven ideas, lit as the run shows them"></nav>
+
+    <main class="grid">
+      <section class="col left">
+        <div class="panel">
+          <h2>Run a task</h2>
+          <div class="agents" id="agents" role="radiogroup" aria-label="Agent"></div>
+          <label class="label" for="task">Task</label>
+          <textarea id="task" rows="3">
+Check who you are on the MCP server, then leave a note that you checked in.</textarea
+          >
+          <div class="presets" id="presets"></div>
+          <button class="primary" id="run">Run the agent</button>
+        </div>
+        <div class="panel">
+          <h2>Try to break it</h2>
+          <p class="hint">Each of these must be refused.</p>
+          <button class="ghost" data-attack="replay">
+            Replay a used grant<span class="sub">Present the same grant twice</span>
+          </button>
+          <button class="ghost" data-attack="audience">
+            Bring a grant meant for another server<span class="sub">Genuine, but its audience is elsewhere</span>
+          </button>
+          <button class="ghost" data-attack="forged">
+            Forge a grant for <span id="forge-as">another agent</span
+            ><span class="sub">Rewrite who it names, keep the signature</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="col">
+        <div class="trace-head">
+          <h2>Live trace</h2>
+          <span class="status" id="status"></span>
+        </div>
+        <ol class="steps" id="trace" aria-live="polite">
+          <li class="empty">
+            Pick an agent and <b>run a task</b>. Every step appears here as it happens: how the agent finds the server,
+            Cloudflare vouching for its Worker, the grant its platform signs, the token exchange, what Workers AI
+            decides, and what the MCP server answers.
+          </li>
+        </ol>
+      </section>
+
+      <section class="col right">
+        <div class="panel">
+          <h2>Policy</h2>
+          <p class="hint">
+            The authorization server's owner decides what each agent may do. Changes apply at the next token exchange.
+          </p>
+          <div id="policy"></div>
+        </div>
+        <div class="panel">
+          <h2>What the MCP server saw</h2>
+          <p class="hint">Its own log: every call names the agent that made it.</p>
+          <ol class="calls" id="calls"></ol>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      Everything on this page is the running system on Cloudflare: three agent Workers using Workers AI, their platform,
+      an authorization server built on workers-oauth-provider, and an MCP server. Each agent's Worker proves which
+      Worker it is with a token Cloudflare signs (the <span class="mono">oidc_tokens</span> binding); the platform
+      checks it and signs a Workload Authorization Grant naming the agent. No agent holds a key or secret. People reach
+      the console, and the agents, through Cloudflare Access.
+      <div class="links" id="links"></div>
+    </footer>
+
+    <script>
+      (() => {
+        const CONCEPTS = [
+          'Platform vouches',
+          'One ID per agent',
+          'The grant',
+          'Trust once',
+          'The exchange',
+          "Owner's policy",
+          'Calls are named',
+        ];
+        const PRESETS = [
+          ['Check in', 'Check who you are on the MCP server, then leave a note that you checked in.'],
+          ['What can you do?', 'Find out what you are allowed to do on the MCP server and say so.'],
+          ['Leave a note', 'Leave a note on the MCP server saying which agent you are and what time it is.'],
+        ];
+        const LEVELS = [
+          ['write', 'Read & write'],
+          ['read', 'Read only'],
+          ['blocked', 'Blocked'],
+        ];
+        const $ = (id) => document.getElementById(id);
+        const esc = (v) =>
+          String(v ?? '').replace(
+            /[&<>"']/g,
+            (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
+          );
+        const short = (s, n = 64) => (s && s.length > n ? s.slice(0, n - 1) + '…' : (s ?? ''));
+
+        let state = { agents: [], calls: [], me: '' };
+        let selected = null;
+        let running = false;
+        let seenCalls = new Set();
+
+        // ── Concept rail ──
+        const rail = $('rail');
+        CONCEPTS.forEach((name, i) => {
+          const el = document.createElement('div');
+          el.className = 'item';
+          el.innerHTML = `<span class="n">${i + 1}</span><span>${esc(name)}</span>`;
+          rail.appendChild(el);
+        });
+        const seen = new Set();
+        function lightRail(now = []) {
+          now.forEach((c) => seen.add(c));
+          [...rail.children].forEach((el, i) => {
+            el.classList.toggle('now', now.includes(i + 1));
+            el.classList.toggle('seen', seen.has(i + 1) && !now.includes(i + 1));
+          });
+        }
+
+        // ── Presets ──
+        PRESETS.forEach(([label, text]) => {
+          const b = document.createElement('button');
+          b.className = 'preset';
+          b.type = 'button';
+          b.textContent = label;
+          b.onclick = () => {
+            $('task').value = text;
+          };
+          $('presets').appendChild(b);
+        });
+
+        // ── State: agents, policy, call log ──
+        async function refresh() {
+          const res = await fetch('/api/state', { cache: 'no-store' });
+          if (!res.ok) {
+            $('me').textContent = 'Sign in through Cloudflare Access to use this page.';
+            return;
+          }
+          state = await res.json();
+          if (!selected && state.agents.length) selected = state.agents[0].name;
+          render();
+        }
+
+        function render() {
+          $('me').innerHTML = state.me ? `Signed in through Access as <b>${esc(state.me)}</b>` : '';
+          // Agent picker
+          $('agents').innerHTML = state.agents
+            .map(
+              (a) => `
+      <button class="agent" role="radio" aria-checked="${a.name === selected}" data-agent="${esc(a.name)}" type="button">
+        <span class="name">${esc(a.label)}</span>
+        <span class="pill ${esc(a.level)} level">${esc(LEVELS.find(([k]) => k === a.level)?.[1] ?? a.level)}</span>
+        <span class="role">${esc(a.role)}</span>
+      </button>`
+            )
+            .join('');
+          $('agents')
+            .querySelectorAll('.agent')
+            .forEach((el) => {
+              el.onclick = () => {
+                selected = el.dataset.agent;
+                render();
+              };
+            });
+          // Policy
+          $('policy').innerHTML = state.agents
+            .map(
+              (a) => `
+      <div class="policy-row">
+        <div class="policy-top"><span class="policy-name">${esc(a.label)}</span>
+          ${a.overridden ? `<span><span class="override">live change</span> · <button class="reset" type="button" data-reset="${esc(a.name)}">reset</button></span>` : ''}</div>
+        <span class="subject" title="${esc(a.issuer)}">${esc(a.subject)}</span>
+        <div class="seg" role="group" aria-label="${esc(a.label)} may">
+          ${LEVELS.map(([k, label]) => `<button type="button" class="${k}" aria-pressed="${a.level === k}" data-agent="${esc(a.name)}" data-level="${k}">${label}</button>`).join('')}
+        </div>
+      </div>`
+            )
+            .join('');
+          $('policy')
+            .querySelectorAll('[data-level]')
+            .forEach((el) => {
+              el.onclick = () => setLevel(el.dataset.agent, el.dataset.level);
+            });
+          $('policy')
+            .querySelectorAll('[data-reset]')
+            .forEach((el) => {
+              el.onclick = () => setLevel(el.dataset.reset, null);
+            });
+          // Call log
+          // A subject is only unique within its issuer, so a call is matched to an agent by both.
+          const label = (c) =>
+            state.agents.find((a) => a.subject === c.who && (!c.issuer || a.issuer === c.issuer))?.label ?? c.who;
+          $('calls').innerHTML = state.calls.length
+            ? state.calls
+                .map((c) => {
+                  const key = c.at + c.who + c.tool;
+                  const fresh = !seenCalls.has(key) && seenCalls.size > 0;
+                  return `<li class="${fresh ? 'fresh' : ''}"><span class="t">${esc(new Date(c.at).toLocaleTimeString([], { hour12: false }))}</span>
+        <span class="who" title="${esc(c.who)}">${esc(label(c))} <span class="tool">${esc(c.tool)}</span></span>
+        <span class="pill ${c.outcome === 'ok' ? 'ok' : 'refused'}">${c.outcome === 'ok' ? 'allowed' : 'refused'}</span></li>`;
+                })
+                .join('')
+            : '<li class="calls-empty">No calls yet.</li>';
+          state.calls.forEach((c) => seenCalls.add(c.at + c.who + c.tool));
+          if (!seenCalls.size) seenCalls.add('init');
+          $('forge-as').textContent = forgeTarget()?.label ?? 'another agent';
+          $('links').innerHTML = Object.entries(state.links ?? {})
+            .map(([k, v]) => `<span>${esc(k)}: ${esc(v)}</span>`)
+            .join('');
+          document.querySelectorAll('#run, [data-attack]').forEach((b) => {
+            b.disabled = running;
+          });
+        }
+
+        // The forged grant names another agent, one allowed to write if there is one.
+        function forgeTarget() {
+          const others = state.agents.filter((a) => a.name !== selected);
+          return others.find((a) => a.level === 'write') ?? others[0];
+        }
+
+        async function setLevel(agent, level) {
+          await fetch('/api/policy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ agent, level }),
+          });
+          await refresh();
+        }
+
+        // ── The trace ──
+        function row(k, v, hl) {
+          return `<span class="k">${esc(k)}</span><span class="v${hl ? ' hl' : ''}">${esc(v)}</span>`;
+        }
+        const isWag = (typ) =>
+          String(typ ?? '')
+            .toLowerCase()
+            .replace(/^application\//, '') === 'oauth-wag+jwt';
+        function body(ev) {
+          const d = ev.detail ?? {};
+          if (ev.kind === 'discovery') {
+            return `<div class="kv">${row('MCP server said', short(d.challenge, 90))}${row('Its auth server', d.authorization_servers?.[0])}${row('Which accepts', (d.authorization_grant_profiles_supported ?? []).join(' ') || 'no workload grants', true)}</div>`;
+          }
+          if (ev.kind === 'identity') {
+            // The Worker's Cloudflare identity token, which only its platform is shown.
+            if (!ev.ok) {
+              const r = d.response ?? {};
+              return `<div class="kv">${row('Asked for', d.asked?.agent)}${row('Answer', `${d.status} ${r.error ?? ''}`, true)}${r.error_description ? row('Because', r.error_description) : ''}</div>`;
+            }
+            const c = d.claims ?? {};
+            return `<div class="kv">${row('Signed by (iss)', c.iss)}${row('Names (sub)', c.sub, true)}${row('For (aud)', [].concat(c.aud ?? []).join(' '))}${row('Type', `${d.header?.typ ?? ''} · an identity token, not a grant`)}</div>`;
+          }
+          if (ev.kind === 'grant') {
+            const c = d.claims ?? {};
+            const life = c.exp && c.iat ? `${c.exp - c.iat} seconds` : '';
+            return `<div class="kv">${row('Signed by (iss)', c.iss)}${row('Names (sub)', c.sub, true)}${c.worker ? row('Runs on', c.worker) : ''}${row('For server (aud)', [].concat(c.aud ?? []).join(' '))}${row('Lifetime', life)}${row('Use once (jti)', c.jti)}${row('Type', isWag(d.header?.typ) ? `${d.header.typ} · a Workload Authorization Grant` : d.header?.typ)}</div>`;
+          }
+          if (ev.kind === 'exchange') {
+            const r = d.response ?? {};
+            if (!ev.ok)
+              return `<div class="kv">${row('Presented to', d.request?.POST)}${row('Answer', `${d.status} ${r.error ?? ''}`, true)}${r.error_description ? row('Because', r.error_description) : ''}</div>`;
+            return `<div class="kv">${row('Grant type', 'jwt-bearer, no client')}${row('For', r.resource)}${row('Token', r.access_token)}${row('Valid for', `${r.expires_in} seconds`, true)}${row('Scope', r.scope)}${row('Refresh token', 'none issued')}</div>`;
+          }
+          if (ev.kind === 'model') {
+            return `<div class="kv">${row('Model', d.model ?? 'model')}${(d.toolCalls ?? []).map((t) => row('Asked for', `${t.name} ${JSON.stringify(t.arguments)}`)).join('')}</div>`;
+          }
+          if (ev.kind === 'tool') {
+            if (!ev.ok)
+              return `<div class="kv">${row('Arguments', JSON.stringify(d.arguments))}${row('MCP server said', d.error, true)}</div>`;
+            const p = d.result?.principal ?? d.result?.by;
+            return `<div class="kv">${row('Arguments', JSON.stringify(d.arguments))}${p ? row('Server saw', p.subject ?? p.email, true) : ''}${d.result?.scope ? row('With scope', d.result.scope.join(' ')) : ''}${d.result?.stored ? row('Stored', d.result.text ?? 'yes') : ''}</div>`;
+          }
+          if (ev.kind === 'answer') return `<p class="quote">${esc(d.answer)}</p>`;
+          if (d.error) return `<div class="kv">${row('Error', d.error, true)}</div>`;
+          if (d.task) return `<div class="kv">${row('Task', d.task)}</div>`;
+          if (d.kind) return `<div class="kv">${row('Attack', d.kind)}</div>`;
+          return '';
+        }
+        function addStep(ev) {
+          const trace = $('trace');
+          const li = document.createElement('li');
+          li.className = `step ${ev.ok === false ? 'bad' : ''} ${ev.kind}`;
+          const chips = (ev.concepts ?? [])
+            .map((c) => `<span class="chip" title="${esc(CONCEPTS[c - 1])}">${c}</span>`)
+            .join('');
+          li.innerHTML = `<div class="step-head"><span class="dot"></span><span class="step-title">${esc(ev.title)}</span><span class="chips">${chips}</span><span class="at">+${(ev.at / 1000).toFixed(2)}s</span></div>
+      ${body(ev)}${ev.detail ? `<details class="raw"><summary>Raw</summary><pre>${esc(JSON.stringify(ev.detail, null, 2))}</pre></details>` : ''}`;
+          trace.appendChild(li);
+          li.scrollIntoView({
+            block: 'nearest',
+            behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+          });
+          lightRail(ev.concepts ?? []);
+        }
+
+        async function go(path, payload) {
+          if (running) return;
+          running = true;
+          render();
+          $('trace').innerHTML = '';
+          seen.clear();
+          lightRail([]);
+          const status = $('status');
+          status.className = 'status running';
+          const started = performance.now();
+          const tick = setInterval(() => {
+            status.textContent = `${((performance.now() - started) / 1000).toFixed(1)}s`;
+          }, 100);
+          try {
+            const res = await fetch(path, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+              body: JSON.stringify(payload),
+            });
+            if (!res.ok || !res.body) {
+              addStep({
+                kind: 'note',
+                ok: false,
+                title: `The console couldn't start the run (${res.status})`,
+                detail: { error: await res.text() },
+                at: 0,
+              });
+              return;
+            }
+            const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+            let buffer = '';
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += value;
+              let nl;
+              while ((nl = buffer.indexOf('\n')) >= 0) {
+                const line = buffer.slice(0, nl).trim();
+                buffer = buffer.slice(nl + 1);
+                if (!line) continue;
+                const ev = JSON.parse(line);
+                if (ev.kind !== 'done') addStep(ev);
+              }
+            }
+          } catch (error) {
+            addStep({
+              kind: 'note',
+              ok: false,
+              title: 'The run failed',
+              detail: { error: String(error) },
+              at: performance.now() - started,
+            });
+          } finally {
+            clearInterval(tick);
+            status.className = 'status';
+            status.textContent = `done in ${((performance.now() - started) / 1000).toFixed(1)}s`;
+            running = false;
+            lightRail([]);
+            await refresh();
+          }
+        }
+
+        $('run').onclick = () => go('/api/run', { agent: selected, task: $('task').value.trim() });
+        document.querySelectorAll('[data-attack]').forEach((b) => {
+          b.onclick = () =>
+            go('/api/attack', {
+              agent: selected,
+              kind: b.dataset.attack,
+              impersonate: b.dataset.attack === 'forged' ? forgeTarget()?.name : undefined,
+            });
+        });
+        $('task').addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('run').click();
+        });
+
+        refresh();
+        setInterval(() => {
+          if (!running && document.visibilityState === 'visible') refresh();
+        }, 6000);
+      })();
+    </script>
+  </body>
+</html>
