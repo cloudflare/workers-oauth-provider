@@ -508,5 +508,14 @@ describe('describeConsent', () => {
       redirectHost: 'com.example.app:/oauth/callback',
       redirectIsLoopback: false,
     });
+
+    // A private-use URI with an authority must not be shown as that host: the scheme's app gets the code.
+    const spoof = { ...request, redirectUri: 'evil://claude.ai/oauth/callback' };
+    expect(describeConsent(client, spoof, true)).toMatchObject({
+      redirectHost: 'evil://claude.ai/oauth/callback',
+      redirectIsLoopback: false,
+    });
+    const loopbackLookalike = { ...request, redirectUri: 'evil://localhost/oauth/callback' };
+    expect(describeConsent(client, loopbackLookalike, true).redirectIsLoopback).toBe(false);
   });
 });

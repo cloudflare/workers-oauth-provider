@@ -59,8 +59,9 @@ export interface ConsentDescription {
   /** Where the tokens will be sent. */
   redirectUri: string;
   /**
-   * The redirect URI's hostname, which the page MUST display. A native app's private-use URI
-   * (`com.example.app:/callback`) has no host, so it's the whole URI instead.
+   * The redirect URI's hostname, which the page MUST display. For a native app's private-use URI
+   * (`com.example.app:/callback`, `cursor://anysphere.cursor-mcp/oauth/callback`) it's the whole URI:
+   * the scheme picks the app that gets the code, so a host-like part names nobody.
    */
   redirectHost: string;
   /**
@@ -175,7 +176,10 @@ export function describeConsent(
   request: AuthRequest,
   isClientIdMetadataDocument: boolean
 ): ConsentDescription {
-  const redirectHost = new URL(request.redirectUri).hostname || request.redirectUri;
+  // Only http(s) has a host the browser goes to. A private-use scheme picks the app that receives the
+  // code, so `evil://claude.ai/cb` must not be shown as `claude.ai`.
+  const { protocol, hostname } = new URL(request.redirectUri);
+  const redirectHost = protocol === 'https:' || protocol === 'http:' ? hostname : request.redirectUri;
   return {
     clientId: request.clientId,
     // A blank registered name would leave the page with no visible client identity.
