@@ -129,6 +129,8 @@ export function requestCarriesResourceQuery(requestUrl: URL, resourceUrl: URL): 
  *
  * With several such resources, one at the indicator's own path beats a bare
  * origin, then the one with the most query parameters wins and a tie names none.
+ * A value without a query that only differs in spelling from a resource at its own
+ * path (such as an explicit default port) names none, rather than the bare origin.
  */
 export function findCoveringResource(requested: string, configured: readonly string[]): string | undefined {
   let url: URL;
@@ -137,13 +139,15 @@ export function findCoveringResource(requested: string, configured: readonly str
   } catch {
     return undefined;
   }
+  // `url.search` is empty for a bare trailing "?", so look at the value itself.
+  const hasQuery = requested.includes('?');
   const covering = configured
     .map((resource) => ({ resource, url: new URL(resource) }))
     .flatMap((candidate) => {
       if (candidate.url.origin !== url.origin || !requestCarriesResourceQuery(url, candidate.url)) return [];
       const samePath = (candidate.url.pathname || '/') === (url.pathname || '/');
       const coversOrigin = candidate.url.pathname === '/' && candidate.url.search === '';
-      if (samePath && url.search !== '') {
+      if (samePath && (hasQuery || !coversOrigin)) {
         return [{ resource: candidate.resource, rank: 1, specificity: [...candidate.url.searchParams].length }];
       }
       return coversOrigin ? [{ resource: candidate.resource, rank: 0, specificity: 0 }] : [];
@@ -151,6 +155,7 @@ export function findCoveringResource(requested: string, configured: readonly str
     .sort((a, b) => b.rank - a.rank || b.specificity - a.specificity);
   if (covering.length === 0) return undefined;
   const [best, next] = covering;
+  if (best.rank === 1 && !hasQuery) return undefined;
   if (next && next.rank === best.rank && next.specificity === best.specificity) return undefined;
   return best.resource;
 }

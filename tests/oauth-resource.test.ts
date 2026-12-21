@@ -15,6 +15,7 @@ describe('findCoveringResource', () => {
     ['names a bare-origin resource from a deeper path', `${mcp}/sse`, [origin], origin],
     ['names a bare-origin resource from a path with a query', `${mcp}?codemode=false`, [origin], origin],
     ['prefers a resource at the indicator path over a bare origin', `${mcp}?x=1`, [origin, mcp], mcp],
+    ['prefers a resource at the indicator path when the query is empty', `${mcp}?`, [origin, mcp], mcp],
     [
       'falls back to the bare origin when the other resource is elsewhere',
       'https://mcp.example.com/other',
@@ -37,6 +38,11 @@ describe('findCoveringResource', () => {
       ['https://mcp.example.com/?tenant=a'],
     ],
     ['is a path covered equally by two bare origins', 'https://mcp.example.com/mcp', [origin, `${origin}/`]],
+    [
+      'spells out the default port of a resource next to a bare origin',
+      'https://mcp.example.com:443/mcp',
+      [origin, mcp],
+    ],
     ['changes the origin', 'https://evil.example.com/mcp?x=1', [mcp]],
     ['changes the port', 'https://mcp.example.com:8443/mcp?x=1', [mcp]],
     ['drops a resource query parameter', `${mcp}?mode=x`, [`${mcp}?tenant=a`]],
