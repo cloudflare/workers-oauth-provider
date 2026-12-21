@@ -8054,6 +8054,32 @@ describe('OAuthProvider', () => {
       expect(api.status).toBe(200);
     });
 
+    it('accepts a path under a bare-origin resource and returns the configured resource', async () => {
+      // MCP clients send the URL they connect to, e.g. https://example.com/api, as the resource.
+      // A bare origin covers every path on its origin, so it maps to that origin.
+      const origin = 'https://example.com';
+      const provider = createProvider({ resourceMetadata: { resource: origin } });
+      const client = await registerClient(provider);
+      const connected = `${origin}/api`;
+
+      const tokens = await issueTokens(provider, client, [connected], connected);
+      expect(tokens.resource).toBe(origin);
+      await expect(getOnlyGrant()).resolves.toMatchObject({ grant: { resource: origin } });
+
+      const refreshed = await refresh(provider, client, tokens.refresh_token, connected);
+      expect(refreshed.status).toBe(200);
+      await expect(refreshed.json()).resolves.toMatchObject({ resource: origin });
+    });
+
+    it('does not map a path under a resource that has a path', async () => {
+      const provider = createProvider();
+      const client = await registerClient(provider);
+
+      await expect(authorize(provider, client.client_id, [`${configuredResource}/sub`])).rejects.toMatchObject({
+        code: 'invalid_target',
+      });
+    });
+
     it('keeps a query-bearing configured resource specific', async () => {
       const scoped = 'https://example.com/api?tenant=a';
       const provider = createProvider({ resourceMetadata: { resource: scoped } });
