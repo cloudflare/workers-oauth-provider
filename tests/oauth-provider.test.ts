@@ -16696,19 +16696,21 @@ describe('user IDs cannot contain ":"', () => {
     // Repeated response_type, scope, code_challenge, or code_challenge_method with a validated
     // callback must redirect with invalid_request.
     for (const param of ['response_type', 'scope', 'code_challenge', 'code_challenge_method'] as const) {
-      let caught: any;
+      let caught: unknown;
       try {
         await oauth.parseAuthRequest(new Request(buildUrl((p) => p.append(param, `${baseParams[param]}-duplicate`))));
       } catch (err) {
         caught = err;
       }
-      expect(caught).toMatchObject({
+      expect(caught).toBeInstanceOf(AuthorizationError);
+      const authError = caught as AuthorizationError;
+      expect(authError).toMatchObject({
         name: 'AuthorizationError',
         code: 'invalid_request',
         description: `Request parameter "${param}" must not be repeated`,
       });
-      expect(caught.redirectTo).toBeDefined();
-      const redirect = new URL(caught.redirectTo);
+      expect(authError.redirectTo).toBeDefined();
+      const redirect = new URL(authError.redirectTo!);
       expect(redirect.origin + redirect.pathname).toBe('https://client.example/cb');
       expect(redirect.searchParams.get('error')).toBe('invalid_request');
       expect(redirect.searchParams.get('state')).toBe('state-1');
