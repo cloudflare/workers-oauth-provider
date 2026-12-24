@@ -4163,6 +4163,21 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       grantData.resource = resourceResolution.grantResourceBackfill;
     }
 
+    // The grant may have been revoked while a tokenExchangeCallback was running: a logout or an
+    // admin revocation is a delete, and KV has no compare-and-set, so writing the grant back here
+    // would recreate it with a fresh refresh token and the client would keep a working token for a
+    // grant that was just removed. Re-read it and refuse if it is gone.
+    if (this.options.tokenExchangeCallback) {
+      const stillStored: Grant | null = await env.OAUTH_KV.get(grantKey, { type: 'json' });
+      if (!stillStored) {
+        return this.createErrorResponse(
+          'invalid_grant',
+          { description: 'Grant not found' },
+          { category: 'refresh-token-grant', reason: 'grant_revoked_during_refresh' }
+        );
+      }
+    }
+
     // Save the updated grant with TTL if applicable
     await this.saveGrantWithTTL(env, grantKey, grantData, now);
 
