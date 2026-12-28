@@ -28,7 +28,7 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Run checks (typecheck + tests)
+      - name: Run checks (lint + typecheck + tests)
         run: npm run check
 
   # The official MCP conformance runner against the real conformance Worker, for every dated
@@ -72,4 +72,4 @@ jobs:
         run: npm ci
 
       - name: Check formatting
-        run: npx prettier --check .
+        run: npm run format:check

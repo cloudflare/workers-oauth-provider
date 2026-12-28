@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vite-plus/test';
 import { CimdFetchError, OAuthProvider as BaseOAuthProvider, type OAuthProviderOptions } from '../src/oauth-provider';
 import {
   MockExecutionContext,

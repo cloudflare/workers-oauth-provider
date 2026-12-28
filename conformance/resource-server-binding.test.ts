@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vite-plus/test';
 import { MCP_AUTH_REVISIONS } from './spec-versions';
 import { worker } from './support/harness';
 import { createMcpOAuthClient, MCP_RESOURCE, READ_SCOPE, WRITE_SCOPE } from './support/oauth-client';

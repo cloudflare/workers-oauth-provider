@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vite-plus/test';
 import { MCP_AUTH_REVISIONS, clientResourceForRevision } from './spec-versions';
 import {
   CLIENT_REDIRECT_URI,

@@ -8,7 +8,7 @@
  * check becomes a few lines, not a full integration setup.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { EMA_ID_JAG_JWT_TYPE, EMA_SUPPORTED_JWT_ALGORITHMS, type EmaSupportedAlg } from '../src/ema/constants';
 import { createDefaultJwksProvider } from '../src/ema/jwks';

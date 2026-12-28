@@ -1,4 +1,4 @@
-import { describe, it, expect, expectTypeOf, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, expectTypeOf, beforeEach, vi, afterEach } from 'vite-plus/test';
 import { version } from '../package.json';
 import {
   AuthorizationError,

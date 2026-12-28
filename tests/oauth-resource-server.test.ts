@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import {
   OAuthResourceServer,
@@ -244,13 +244,11 @@ describe('OAuthResourceServer', () => {
     const request = new Request(`${RESOURCE}/tools`, {
       headers: { Authorization: 'Bearer opaque-access-token' },
     });
-    const validateToken = vi.fn(
-      async (): Promise<OAuthResourceTokenValidation<TestProps>> => ({
-        props: { userId: 'validated-user', scopes: ['mcp:read'] },
-        audience: RESOURCE,
-        expiresAt: Date.now() / 1000 + 60,
-      })
-    );
+    const validateToken = vi.fn(async (): Promise<OAuthResourceTokenValidation<TestProps>> => ({
+      props: { userId: 'validated-user', scopes: ['mcp:read'] },
+      audience: RESOURCE,
+      expiresAt: Date.now() / 1000 + 60,
+    }));
     const server = createTestServer({ validateToken: () => validateToken });
     const ctx = new MockExecutionContext<TestProps>();
 

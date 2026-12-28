@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll } from 'vitest';
+import { afterAll, afterEach, beforeAll } from 'vite-plus/test';
 import { createTestHarness } from 'wrangler';
 import type * as ConformanceWorker from '../worker';
 
