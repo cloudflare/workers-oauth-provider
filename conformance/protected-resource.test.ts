@@ -5,7 +5,7 @@ import {
   CONFORMANCE_ORIGIN,
   INSUFFICIENT_SCOPE_TOKEN,
   MCP_RESOURCE,
-  McpOAuthClient,
+  type McpOAuthClient,
   createMcpOAuthClient,
   OFFLINE_ACCESS_SCOPE,
   READ_SCOPE,

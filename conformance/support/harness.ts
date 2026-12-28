@@ -1,12 +1,12 @@
 import { afterAll, afterEach, beforeAll } from 'vitest';
 import { createTestHarness } from 'wrangler';
-import type { ConformanceWorkerEnv } from '../worker';
+import type * as ConformanceWorker from '../worker';
 
 export const harness = createTestHarness({
   workers: [{ configPath: './conformance/worker/wrangler.jsonc' }],
 });
 
-export const worker = harness.getWorker<ConformanceWorkerEnv, typeof import('../worker')>(
+export const worker = harness.getWorker<ConformanceWorker.ConformanceWorkerEnv, typeof ConformanceWorker>(
   'mcp-oauth-conformance-worker'
 );
 

@@ -4,7 +4,7 @@ import {
   CLIENT_REDIRECT_URI,
   CONFORMANCE_ORIGIN,
   MCP_RESOURCE,
-  McpOAuthClient,
+  type McpOAuthClient,
   createMcpOAuthClient,
   READ_SCOPE,
   readJson,

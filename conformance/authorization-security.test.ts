@@ -5,7 +5,7 @@ import {
   CONFORMANCE_ORIGIN,
   DENIED_SCOPE,
   MCP_RESOURCE,
-  McpOAuthClient,
+  type McpOAuthClient,
   createMcpOAuthClient,
   OFFLINE_ACCESS_SCOPE,
   READ_SCOPE,

@@ -3,7 +3,6 @@ import { version } from '../package.json';
 import {
   AuthorizationError,
   authorizationErrorRedirect,
-  CimdFetchError,
   ExternalTokenError,
   OAuthError,
   OAuthAuthorizationServer,
@@ -1747,7 +1746,6 @@ describe('OAuthProvider', () => {
 
   describe('Authorization Code Flow', () => {
     let clientId: string;
-    let clientSecret: string;
     let redirectUri: string;
 
     // Helper to create a test client before authorization tests
@@ -1769,7 +1767,6 @@ describe('OAuthProvider', () => {
       const client = await response.json<any>();
 
       clientId = client.client_id;
-      clientSecret = client.client_secret;
       redirectUri = 'https://client.example.com/callback';
     }
 
@@ -2302,8 +2299,6 @@ describe('OAuthProvider', () => {
 
   describe('Redirect URI Scheme Validation (Security)', () => {
     let clientId: string;
-    let clientSecret: string;
-    let redirectUri: string;
 
     // Helper to create a test client before authorization tests
     async function createTestClient() {
@@ -2324,8 +2319,6 @@ describe('OAuthProvider', () => {
       const client = await response.json<any>();
 
       clientId = client.client_id;
-      clientSecret = client.client_secret;
-      redirectUri = 'https://client.example.com/callback';
     }
 
     beforeEach(async () => {
@@ -4114,8 +4107,7 @@ describe('OAuthProvider', () => {
       );
 
       const refreshResponse1 = await oauthProvider.fetch(refreshRequest1, mockEnv, mockCtx);
-      const newTokens1 = await refreshResponse1.json<any>();
-      const newRefreshToken = newTokens1.refresh_token;
+      await refreshResponse1.json<any>();
 
       // Now try to use the original refresh token again (simulating a retry after failure)
       const params2 = new URLSearchParams();
@@ -6519,7 +6511,7 @@ describe('OAuthProvider', () => {
       );
 
       const tokenResponse = await providerWithTTL.fetch(tokenRequest, mockEnv, mockCtx);
-      const tokens = await tokenResponse.json<any>();
+      await tokenResponse.json<any>();
 
       // Check that the grant has the refresh token expiration set
       const grantEntries = await mockEnv.OAUTH_KV.list({ prefix: 'grant:' });
@@ -7711,7 +7703,7 @@ describe('OAuthProvider', () => {
         userId: 'test-user-123',
         clientId: expect.any(String),
       });
-      expect(mockEnv.OAUTH_KV.get(`grant:test-user-123:${grantId}`)).resolves.toBeTruthy();
+      await expect(mockEnv.OAUTH_KV.get(`grant:test-user-123:${grantId}`)).resolves.toBeTruthy();
 
       // The same metadata URL the provider's own 401 advertises, so clients re-authorize against one document.
       const challenge = await provider.fetch(createMockRequest('https://example.com/api/test'), mockEnv, mockCtx);
@@ -9290,7 +9282,7 @@ describe('OAuthProvider', () => {
       );
 
       const refresh2Response = await oauthProviderWithCallback.fetch(refresh2Request, mockEnv, mockCtx);
-      const newerTokens = await refresh2Response.json();
+      await refresh2Response.json();
 
       // Check that the refresh count was incremented in the grant props
       expect(callbackInvocations.length).toBe(1);
@@ -14287,7 +14279,7 @@ describe('OAuthProvider', () => {
     it('should delete all grants and tokens when a client is deleted', async () => {
       // Create grants for two different users
       const tokens1 = await authorizeAndGetTokens('user-1');
-      const tokens2 = await authorizeAndGetTokens('user-2');
+      await authorizeAndGetTokens('user-2');
 
       // Verify grants and tokens exist
       const grantsBefore = await mockEnv.OAUTH_KV.list({ prefix: 'grant:' });

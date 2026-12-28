@@ -176,7 +176,7 @@ export const testDefaultHandler = {
     if (url.pathname === '/authorize') {
       // Mock authorize endpoint
       const oauthReqInfo = await env.OAUTH_PROVIDER!.parseAuthRequest(request);
-      const clientInfo = await env.OAUTH_PROVIDER!.lookupClient(oauthReqInfo.clientId);
+      await env.OAUTH_PROVIDER!.lookupClient(oauthReqInfo.clientId);
 
       // Mock user consent flow - automatically grant consent
       const { redirectTo } = await env.OAUTH_PROVIDER!.completeAuthorization({

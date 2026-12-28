@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MCP_AUTH_REVISIONS } from './spec-versions';
 import {
-  McpOAuthClient,
+  type McpOAuthClient,
   createMcpOAuthClient,
   READ_SCOPE,
   WRITE_SCOPE,

@@ -3,7 +3,7 @@ import { MCP_AUTH_REVISIONS, mcpAuthRevisionsSince, clientResourceForRevision } 
 import {
   CLIENT_REDIRECT_URI,
   CONFORMANCE_ORIGIN,
-  McpOAuthClient,
+  type McpOAuthClient,
   createMcpOAuthClient,
   READ_SCOPE,
   readJson,
