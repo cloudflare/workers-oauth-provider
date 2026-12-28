@@ -180,7 +180,7 @@ async function readJsonWithSizeLimit(
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        reader.cancel();
+        void reader.cancel().catch(() => undefined);
         return { ok: false };
       }
       chunks.push(value);
