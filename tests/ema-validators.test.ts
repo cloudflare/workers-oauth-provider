@@ -960,6 +960,26 @@ describe('createDefaultJwksProvider', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses an oversized response whose stream fails to cancel', async () => {
+    const cancel = vi.fn(() => {
+      throw new Error('cancel failed');
+    });
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new Uint8Array(11)),
+      cancel,
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+    const provider = createDefaultJwksProvider({ maxSizeBytes: 10 });
+
+    await expect(provider.fetch(source, { forceRefresh: false, now: 1_000 })).resolves.toMatchObject({
+      ok: false,
+      error: { reason: 'jwks_fetch_failed' },
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    // An unhandled rejection from the failed cancel would surface here and fail the run.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
   it('starts the refresh cool-down after a failed refresh, serving the cached set meanwhile', async () => {
     let up = true;
     const fetchMock = vi
