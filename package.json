@@ -25,7 +25,7 @@
     "test": "vp test run",
     "test:conformance": "vp test run conformance",
     "test:conformance:upstream": "node conformance/upstream/run.mjs",
-    "test:watch": "vp test",
+    "test:watch": "vp test watch",
     "prepublishOnly": "vp run build",
     "lint": "vp lint",
     "format": "vp fmt",
