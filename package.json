@@ -17,16 +17,16 @@
     "access": "public"
   },
   "scripts": {
-    "build": "vp pack",
+    "build": "vp run pack",
     "build:watch": "vp pack --watch",
-    "check": "vp check && npm run test",
+    "check": "vp check && vp run test",
     "check:fix": "vp check --fix",
     "typecheck": "vp check --no-fmt --no-lint",
     "test": "vp test run",
     "test:conformance": "vp test run conformance",
     "test:conformance:upstream": "node conformance/upstream/run.mjs",
     "test:watch": "vp test",
-    "prepublishOnly": "npm run build",
+    "prepublishOnly": "vp run build",
     "lint": "vp lint",
     "format": "vp fmt",
     "format:check": "vp fmt --check"

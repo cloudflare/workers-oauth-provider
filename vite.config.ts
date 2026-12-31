@@ -11,6 +11,12 @@ export default defineConfig({
     deps: { neverBundle: ['cloudflare:workers'] },
     fixedExtension: false,
   },
+  run: {
+    tasks: {
+      // `npm run build` runs this. The output comes from the cache when no input changed.
+      pack: { command: 'vp pack' },
+    },
+  },
   test: {
     globals: true,
     environment: 'node',
