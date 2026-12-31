@@ -223,10 +223,10 @@ The changesets bot keeps a **Version Packages** PR (`changeset-release/*`) open 
 
 CI runs on every PR:
 
-1. `npm ci` — Clean install
-2. `npm run build` — Build with Vite+
-3. `npm run check` — Format, lint, typecheck + tests
-4. `npm run format:check` — Oxfmt format check
+1. `vp install --frozen-lockfile` — Clean install (`npm ci`)
+2. `vp run build` — Build with Vite+
+3. `vp run check` — Format, lint, typecheck + tests
+4. `vp run format:check` — Oxfmt format check
 
 All checks must pass before merge.
 
