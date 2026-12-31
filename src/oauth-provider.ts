@@ -6558,12 +6558,13 @@ function isValidRedirectUri(requestUri: string, registeredUris: string[]): boole
       try {
         const reqUrl = new URL(requestUri);
         const regUrl = new URL(registered);
-        // Must match scheme, hostname, pathname, and query (ignore port only)
+        // Must match scheme, hostname, pathname, query, and hash (ignore port only)
         return (
           reqUrl.protocol === regUrl.protocol &&
           reqUrl.hostname === regUrl.hostname &&
           reqUrl.pathname === regUrl.pathname &&
-          reqUrl.search === regUrl.search
+          reqUrl.search === regUrl.search &&
+          reqUrl.hash === regUrl.hash
         );
       } catch {
         return false;
