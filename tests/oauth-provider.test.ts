@@ -12025,6 +12025,11 @@ describe('OAuthProvider', () => {
         await expect(makeAuthRequest('http://127.0.0.1:8080/evil')).rejects.toThrow('Invalid redirect URI');
       });
 
+      it('should reject loopback with a fragment when registered URI has none', async () => {
+        await registerClient(['http://127.0.0.1:8080/callback']);
+        await expect(makeAuthRequest('http://127.0.0.1:9090/callback#frag')).rejects.toThrow('Invalid redirect URI');
+      });
+
       it('should reject loopback with different scheme (http vs https)', async () => {
         await registerClient(['http://127.0.0.1:8080/callback']);
         await expect(makeAuthRequest('https://127.0.0.1:8080/callback')).rejects.toThrow('Invalid redirect URI');
@@ -13223,6 +13228,11 @@ describe('OAuthProvider', () => {
       it('should reject loopback with different path', async () => {
         await registerClient(['http://127.0.0.1:8080/callback']);
         await expect(makeAuthRequest('http://127.0.0.1:8080/evil')).rejects.toThrow('Invalid redirect URI');
+      });
+
+      it('should reject loopback with a fragment when registered URI has none', async () => {
+        await registerClient(['http://127.0.0.1:8080/callback']);
+        await expect(makeAuthRequest('http://127.0.0.1:9090/callback#frag')).rejects.toThrow('Invalid redirect URI');
       });
 
       it('should reject loopback with different scheme (http vs https)', async () => {
