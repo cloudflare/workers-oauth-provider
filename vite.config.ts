@@ -29,6 +29,8 @@ export default defineConfig({
     singleQuote: true,
     printWidth: 120,
     sortPackageJson: false,
+    // `changeset version` writes code blocks that Oxfmt formats differently.
+    ignorePatterns: ['**/CHANGELOG.md'],
   },
   lint: {
     extends: [cloudflare],
