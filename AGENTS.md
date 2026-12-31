@@ -88,7 +88,8 @@ Node 24+ required.
 | Command                             | What it does                                                                                                                                                                    |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `npm run build`                     | Builds single-file ESM bundle with `vp pack`                                                                                                                                    |
-| `npm run check`                     | Runs lint, typecheck + tests                                                                                                                                                    |
+| `npm run check`                     | Runs `vp check` (format, lint, types), then the tests                                                                                                                           |
+| `npm run check:fix`                 | Formats all files and applies safe lint fixes                                                                                                                                   |
 | `npm run typecheck`                 | TypeScript type checking (no emit)                                                                                                                                              |
 | `npm run test`                      | Runs vitest test suite                                                                                                                                                          |
 | `npm run test:conformance`          | Runs MCP auth conformance tests                                                                                                                                                 |
@@ -224,7 +225,7 @@ CI runs on every PR:
 
 1. `npm ci` — Clean install
 2. `npm run build` — Build with Vite+
-3. `npm run check` — Lint, typecheck + tests
+3. `npm run check` — Format, lint, typecheck + tests
 4. `npm run format:check` — Oxfmt format check
 
 All checks must pass before merge.

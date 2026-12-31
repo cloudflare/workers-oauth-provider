@@ -19,8 +19,9 @@
   "scripts": {
     "build": "vp pack",
     "build:watch": "vp pack --watch",
-    "check": "npm run lint && npm run typecheck && npm run test",
-    "typecheck": "tsc",
+    "check": "vp check && npm run test",
+    "check:fix": "vp check --fix",
+    "typecheck": "vp check --no-fmt --no-lint",
     "test": "vp test run",
     "test:conformance": "vp test run conformance",
     "test:conformance:upstream": "node conformance/upstream/run.mjs",

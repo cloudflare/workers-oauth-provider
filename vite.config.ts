@@ -27,8 +27,11 @@ export default defineConfig({
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,
+    jsPlugins: [...(cloudflare.jsPlugins ?? []), { name: 'vite-plus', specifier: 'vite-plus/oxlint-plugin' }],
     ignorePatterns: cloudflare.ignorePatterns,
     rules: {
+      'vite-plus/prefer-vite-plus-imports': 'error',
+
       // Style only. Enabling these rewrites hundreds of lines and conflicts with open pull requests.
       'eslint/curly': 'off',
       'eslint/object-shorthand': 'off',
