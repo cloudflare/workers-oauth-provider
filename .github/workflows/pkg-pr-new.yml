@@ -10,16 +10,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - uses: actions/setup-node@v4
+      - uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
         with:
           node-version: 24
-          cache: 'npm'
+          run-install: false
 
       - name: Install dependencies
-        run: npm ci
+        run: vp install --frozen-lockfile
 
       - name: Build packages
-        run: npm run build
+        run: vp run build
 
       - name: Publish to pkg.pr.new
-        run: npx pkg-pr-new publish
+        run: vp exec pkg-pr-new publish

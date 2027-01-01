@@ -1,4 +1,4 @@
-import { vi } from 'vitest';
+import { vi } from 'vite-plus/test';
 import { WorkerEntrypoint } from './mocks/cloudflare-workers';
 
 // Mock the 'cloudflare:workers' module

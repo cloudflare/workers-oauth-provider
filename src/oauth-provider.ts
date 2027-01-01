@@ -2148,7 +2148,7 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
       let parsed: URL;
       try {
         parsed = new URL(endpoint);
-      } catch (e) {
+      } catch {
         throw new TypeError(`${name} must be either an absolute path starting with / or a valid URL`);
       }
       if (
@@ -2840,7 +2840,7 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     }
 
     const contentType = request.headers.get('Content-Type') || '';
-    let body: any = {};
+    const body: any = {};
 
     // According to OAuth 2.0 RFC 6749/7009, requests MUST use application/x-www-form-urlencoded.
     // Parse the media type strictly: strip any parameters (e.g. "; charset=utf-8") and

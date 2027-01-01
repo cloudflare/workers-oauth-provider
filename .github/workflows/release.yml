@@ -28,13 +28,13 @@ jobs:
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
         with:
           node-version: 24
-          cache: 'npm'
+          run-install: false
 
-      - run: npm ci
-      - run: npm run build
+      - run: vp install --frozen-lockfile
+      - run: vp run build
 
       - id: changesets
         uses: changesets/action@v1

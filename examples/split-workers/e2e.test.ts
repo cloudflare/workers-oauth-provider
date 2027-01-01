@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test';
 import { createTestHarness } from 'wrangler';
 
 const AUTH_SERVER = { configPath: './examples/split-workers/auth-server/wrangler.jsonc' };

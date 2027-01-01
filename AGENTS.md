@@ -58,7 +58,7 @@ workers-oauth-provider/
 │   ├── support/               # Workerd lifecycle and OAuth client
 │   ├── upstream/              # Official @modelcontextprotocol/conformance runner, run in CI
 │   └── worker/                # Real Wrangler Worker with local KV
-├── dist/                      # Build output (tsdown)
+├── dist/                      # Build output (`vp pack`)
 ├── docs/
 │   ├── advanced-configuration.md
 │   └── resource-servers.md    # Hosting resources in the same Worker or over a Service Binding
@@ -78,7 +78,7 @@ workers-oauth-provider/
 
 ```bash
 npm install    # Install dependencies
-npm run build  # Build with tsdown
+npm run build  # Build with Vite+
 ```
 
 Node 24+ required.
@@ -87,14 +87,17 @@ Node 24+ required.
 
 | Command                             | What it does                                                                                                                                                                    |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run build`                     | Builds single-file ESM bundle with tsdown                                                                                                                                       |
-| `npm run check`                     | Runs typecheck + tests                                                                                                                                                          |
+| `npm run build`                     | Builds single-file ESM bundle with `vp pack`                                                                                                                                    |
+| `npm run check`                     | Runs `vp check` (format, lint, types), then the tests                                                                                                                           |
+| `npm run check:fix`                 | Formats all files and applies safe lint fixes                                                                                                                                   |
 | `npm run typecheck`                 | TypeScript type checking (no emit)                                                                                                                                              |
 | `npm run test`                      | Runs vitest test suite                                                                                                                                                          |
 | `npm run test:conformance`          | Runs MCP auth conformance tests                                                                                                                                                 |
 | `npm run test:conformance:upstream` | Runs the official MCP conformance runner against the conformance Worker, sending the RFC 8707 `resource`. Needs runner `0.2.0-alpha.12`+, also for a `CONFORMANCE_CLI` override |
 | `npm run test:watch`                | Runs vitest in watch mode                                                                                                                                                       |
-| `npm run prettier`                  | Formats all files with Prettier                                                                                                                                                 |
+| `npm run lint`                      | Lints with Oxlint, including type-aware rules                                                                                                                                   |
+| `npm run format`                    | Formats all files with Oxfmt                                                                                                                                                    |
+| `npm run format:check`              | Checks formatting without writing                                                                                                                                               |
 
 ## Code standards
 
@@ -128,7 +131,11 @@ export class OAuthProvider {
 
 ### Formatting
 
-Prettier with 120 character line width. Run `npm run prettier` before committing.
+Oxfmt with 120 character line width. Run `npm run format` before committing.
+
+### Toolchain
+
+[Vite+](https://viteplus.dev) provides the bundler, test runner, linter and formatter. `vite.config.ts` configures all of them. Import test APIs from `vite-plus/test`, not `vitest`.
 
 ## Security considerations
 
@@ -216,10 +223,10 @@ The changesets bot keeps a **Version Packages** PR (`changeset-release/*`) open 
 
 CI runs on every PR:
 
-1. `npm ci` — Clean install
-2. `npm run build` — Build with tsdown
-3. `npm run check` — Typecheck + tests
-4. Prettier format check
+1. `vp install --frozen-lockfile` — Clean install (`npm ci`)
+2. `vp run build` — Build with Vite+
+3. `vp run check` — Format, lint, typecheck + tests
+4. `vp run format:check` — Oxfmt format check
 
 All checks must pass before merge.
 

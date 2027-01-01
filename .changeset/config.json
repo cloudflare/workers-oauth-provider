@@ -5,6 +5,7 @@
   "fixed": [],
   "linked": [],
   "access": "public",
+  "prettier": false,
   "baseBranch": "main",
   "updateInternalDependencies": "patch"
 }

@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vite-plus/test';
 import { MCP_AUTH_REVISIONS, mcpAuthRevisionsSince, clientResourceForRevision } from './spec-versions';
 import { FOREIGN_AUDIENCE_TOKEN } from './shared';
 import {
   CONFORMANCE_ORIGIN,
   INSUFFICIENT_SCOPE_TOKEN,
   MCP_RESOURCE,
-  McpOAuthClient,
+  type McpOAuthClient,
   createMcpOAuthClient,
   OFFLINE_ACCESS_SCOPE,
   READ_SCOPE,

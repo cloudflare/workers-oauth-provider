@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vite-plus/test';
 import * as pkg from '../src/oauth-provider';
 
 // Adding a runtime export is an API decision: update this list on purpose, never by accident.

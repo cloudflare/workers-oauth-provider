@@ -17,19 +17,20 @@ jobs:
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
         with:
           node-version: 24
-          cache: 'npm'
+          cache: true
+          run-install: false
 
       - name: Install dependencies
-        run: npm ci
+        run: vp install --frozen-lockfile
 
       - name: Build
-        run: npm run build
+        run: vp run build
 
-      - name: Run checks (typecheck + tests)
-        run: npm run check
+      - name: Run checks (format + lint + typecheck + tests)
+        run: vp run check
 
   # The official MCP conformance runner against the real conformance Worker, for every dated
   # authorization revision. Separate from "test" so an upstream runner change can't block it.
@@ -42,16 +43,17 @@ jobs:
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
         with:
           node-version: 24
-          cache: 'npm'
+          cache: true
+          run-install: false
 
       - name: Install dependencies
-        run: npm ci
+        run: vp install --frozen-lockfile
 
       - name: Run @modelcontextprotocol/conformance
-        run: npm run test:conformance:upstream
+        run: vp run test:conformance:upstream
 
   # Check code formatting (fast, runs in parallel)
   format:
@@ -63,13 +65,14 @@ jobs:
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
         with:
           node-version: 24
-          cache: 'npm'
+          cache: true
+          run-install: false
 
       - name: Install dependencies
-        run: npm ci
+        run: vp install --frozen-lockfile
 
       - name: Check formatting
-        run: npx prettier --check .
+        run: vp run format:check
