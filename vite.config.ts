@@ -30,7 +30,8 @@ export default defineConfig({
     printWidth: 120,
     sortPackageJson: false,
     // `changeset version` writes code blocks that Oxfmt formats differently.
-    ignorePatterns: ['**/CHANGELOG.md'],
+    // `changeset` writes its files with double quotes.
+    ignorePatterns: ['**/CHANGELOG.md', '.changeset/*.md'],
   },
   lint: {
     extends: [cloudflare],
