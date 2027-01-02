@@ -125,6 +125,8 @@ Registration accepts the grant types the configured provider implements, droppin
 
 The effective `token_endpoint_auth_method` returned by registration is enforced exactly. When both authentication metadata fields are omitted, no explicit-method marker is stored and the client may use either `client_secret_basic` or `client_secret_post`, provided the same stored secret validates. Client records written by earlier releases have no marker and receive the same compatibility. This never crosses between `none` and a secret method and does not apply to CIMD clients.
 
+A client that authenticates with HTTP Basic may repeat its own `client_id` in the request body, as RFC 6749 §3.2.1 allows. A different `client_id`, or a `client_secret` or client assertion beside Basic, is refused with `invalid_request`.
+
 Calling `OAuthHelpers.updateClient()` with `tokenEndpointAuthMethod` adds the marker; unrelated updates leave it unchanged.
 
 Related options:
