@@ -6589,7 +6589,14 @@ function base64UrlEncode(str: string): string {
  * @returns The base64 encoded string
  */
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+  // In chunks: each byte is passed as an argument, and too many at once overflow the call stack,
+  // which props of about 125 KB already did.
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let start = 0; start < bytes.length; start += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
+  }
+  return btoa(binary);
 }
 
 /**

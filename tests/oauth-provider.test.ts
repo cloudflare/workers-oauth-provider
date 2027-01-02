@@ -16889,6 +16889,77 @@ describe('user IDs cannot contain ":"', () => {
   });
 });
 
+describe('large props', () => {
+  it('stores, returns and refreshes props of several hundred kilobytes', async () => {
+    const env = createMockEnv();
+    const ctx = new MockExecutionContext();
+    const profile = (version: number) => ({ version, groups: 'é'.repeat(150_000) });
+    const provider = new OAuthProvider<TestEnv>({
+      apiRoute: ['/api/'],
+      apiHandler: TestApiHandler,
+      defaultHandler: testDefaultHandler,
+      authorizeEndpoint: '/authorize',
+      tokenEndpoint: '/oauth/token',
+      // An upstream refresh may hand back a profile of any size too.
+      tokenExchangeCallback: async ({ grantType }) =>
+        grantType === 'refresh_token' ? { newProps: profile(2) } : undefined,
+    });
+    await provider.fetch(createMockRequest('https://example.com/'), env, ctx);
+    const oauth = env.OAUTH_PROVIDER!;
+    const redirectUri = 'https://client.example/cb';
+    const client = await oauth.createClient({ redirectUris: [redirectUri], tokenEndpointAuthMethod: 'none' });
+    const request = await oauth.parseAuthRequest(
+      new Request(
+        `https://example.com/authorize?response_type=code&client_id=${client.clientId}` +
+          `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+          '&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256'
+      )
+    );
+    const { redirectTo } = await oauth.completeAuthorization({
+      request,
+      userId: 'user-1',
+      metadata: {},
+      scope: [],
+      props: profile(1),
+    });
+
+    const requestTokens = async (params: Record<string, string>) => {
+      const response = await provider.fetch(
+        createMockRequest(
+          'https://example.com/oauth/token',
+          'POST',
+          { 'Content-Type': 'application/x-www-form-urlencoded' },
+          new URLSearchParams({ client_id: client.clientId, ...params }).toString()
+        ),
+        env,
+        ctx
+      );
+      expect(response.status).toBe(200);
+      return response.json<any>();
+    };
+    const propsFor = async (accessToken: string) => {
+      const response = await provider.fetch(
+        createMockRequest('https://example.com/api/me', 'GET', { Authorization: `Bearer ${accessToken}` }),
+        env,
+        ctx
+      );
+      expect(response.status).toBe(200);
+      return (await response.json<any>()).user;
+    };
+
+    const first = await requestTokens({
+      grant_type: 'authorization_code',
+      code: new URL(redirectTo).searchParams.get('code')!,
+      redirect_uri: redirectUri,
+      code_verifier: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk',
+    });
+    expect(await propsFor(first.access_token)).toEqual(profile(1));
+
+    const second = await requestTokens({ grant_type: 'refresh_token', refresh_token: first.refresh_token });
+    expect(await propsFor(second.access_token)).toEqual(profile(2));
+  });
+});
+
 describe('Enterprise-Managed Authorization on an authorization server with several resources', () => {
   const issuer = 'https://auth.example.com';
   const idp = 'https://idp.example.com';
