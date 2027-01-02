@@ -2916,7 +2916,12 @@ class OAuthProviderImpl<Env = Cloudflare.Env> {
     let clientSecret = '';
 
     if (basicAuthenticationAttempted) {
-      if (sent('client_id') || sent('client_secret') || clientAssertionAttempted) {
+      // RFC 6749 §3.2.1: a client may identify itself with `client_id` on any token request, so
+      // repeating the ID it authenticates with is not a second authentication method.
+      const namesAnotherClient =
+        sent('client_id') &&
+        (basicAuthorization.kind === 'malformed' || body.client_id !== basicAuthorization.clientId);
+      if (namesAnotherClient || sent('client_secret') || clientAssertionAttempted) {
         return this.createErrorResponse(
           'invalid_request',
           {

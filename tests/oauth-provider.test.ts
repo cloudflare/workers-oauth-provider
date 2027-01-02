@@ -2830,6 +2830,73 @@ describe('OAuthProvider', () => {
       }
     );
 
+    // RFC 6749 §3.2.1: "A client MAY use the "client_id" request parameter to identify itself when
+    // sending requests to the token endpoint." The MCP Python SDK does so next to Basic.
+    it('accepts the client_id of a Basic client in the body for exchange, refresh and revocation', async () => {
+      const client = await registerTestClient('client_secret_basic');
+      const authorization = { Authorization: `Basic ${btoa(`${client.clientId}:${client.clientSecret}`)}` };
+      const authorizeUrl = new URL('https://example.com/authorize');
+      authorizeUrl.search = new URLSearchParams({
+        response_type: 'code',
+        client_id: client.clientId,
+        redirect_uri: 'https://client.example.com/callback',
+        scope: 'read',
+        state: 'xyz123',
+      }).toString();
+      const authorizeResponse = await oauthProvider.fetch(createMockRequest(authorizeUrl.href), mockEnv, mockCtx);
+      const code = new URL(authorizeResponse.headers.get('Location')!).searchParams.get('code')!;
+
+      const exchangeResponse = await requestTokenWithForm(
+        {
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: 'https://client.example.com/callback',
+          client_id: client.clientId,
+        },
+        authorization
+      );
+      expect(exchangeResponse.status).toBe(200);
+      const tokens = await exchangeResponse.json<any>();
+
+      const refreshResponse = await requestTokenWithForm(
+        { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: client.clientId },
+        authorization
+      );
+      expect(refreshResponse.status).toBe(200);
+      const { refresh_token: refreshToken } = await refreshResponse.json<any>();
+
+      const revocationResponse = await requestTokenWithForm(
+        { token: refreshToken, client_id: client.clientId },
+        authorization
+      );
+      expect(revocationResponse.status).toBe(200);
+    });
+
+    it('still checks the Basic secret when the body repeats the client_id', async () => {
+      const client = await registerTestClient('client_secret_basic');
+      const response = await requestTokenWithForm(
+        { grant_type: 'authorization_code', code: 'invalid-authorization-code', client_id: client.clientId },
+        { Authorization: `Basic ${btoa(`${client.clientId}:not-the-secret`)}` }
+      );
+
+      await expectBasicClientError(response, 'Client authentication failed: invalid client_secret');
+    });
+
+    it('refuses a body client_id naming another registered client than Basic does', async () => {
+      const client = await registerTestClient('client_secret_basic');
+      const otherClient = await registerTestClient('client_secret_basic');
+      const response = await requestTokenWithForm(
+        { grant_type: 'authorization_code', code: 'invalid-authorization-code', client_id: otherClient.clientId },
+        { Authorization: `Basic ${btoa(`${client.clientId}:${client.clientSecret}`)}` }
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json<any>()).toEqual({
+        error: 'invalid_request',
+        error_description: 'Client must not use multiple authentication methods',
+      });
+    });
+
     it('authenticates a public client revocation that sends an empty client_secret', async () => {
       const client = await registerTestClient('none');
       const response = await requestTokenWithForm({
@@ -16317,7 +16384,7 @@ describe('onError.internal coverage across generic error paths', () => {
     ],
     [
       'Basic credentials alongside body credentials',
-      () => form('client_id=someone', { Authorization: `Basic ${btoa('someone:secret')}` }),
+      () => form('client_secret=secret', { Authorization: `Basic ${btoa('someone:secret')}` }),
       { category: 'client-authentication', reason: 'multiple_authentication_methods' },
     ],
     [
